@@ -2875,6 +2875,19 @@ if (document.readyState === 'loading') {
   initPhoneFormatters();
 }
 
+// "Follow Truss" open gable. On an open gable the sheeting used to stop on a
+// single horizontal line at eave height, straight across the whole span. On the
+// real buildings it hangs a fixed depth below the roofline and follows it down
+// each side, tapering out where it meets the eave corner. This is how deep that
+// band hangs, in feet -- change it here, it is read every time the model builds.
+window.GABLE_FOLLOW = {
+  bandFt: 2,      // how far the metal hangs below the roofline, in feet
+  ribs:   false,  // rib striations on the band. true clips them to the band
+                  // rather than leaving them hanging below it
+  jChannel: false // the trim that closes the bottom edge. The straight run at
+                  // eave height is wrong once the metal no longer reaches it
+};
+
 var WALLS = [
   { id:'back',  label:'Front Gable', len:40, encl:'enclosed', postSpacing:10, gableType:'metal' },
   { id:'front', label:'Back Gable',  len:40, encl:'enclosed', postSpacing:10, gableType:'metal' },
@@ -5197,10 +5210,13 @@ function buildWallGrid(){
       var trow=document.createElement('div');
       trow.className='wall-partial-row';
       var isTmb=wall.gableType==='timber';
+      var isFol=wall.gableType==='truss';
+      var _gOn ='flex:1;padding:3px 0;font-size:10px;font-weight:700;border-radius:4px;border:1px solid #4B4B4B;cursor:pointer;background:#4B4B4B;color:var(--gold);';
+      var _gOff='flex:1;padding:3px 0;font-size:10px;font-weight:700;border-radius:4px;border:1px solid var(--border);cursor:pointer;background:#f9fafc;color:var(--muted);';
       trow.innerHTML='<span>Gable:</span>'
         +'<div style="display:flex;gap:4px;flex:1;">'
-        +'<button data-gtype="metal" style="flex:1;padding:3px 0;font-size:10px;font-weight:700;border-radius:4px;border:1px solid var(--border);cursor:pointer;'
-          +(isTmb?'background:#f9fafc;color:var(--muted);':'background:#4B4B4B;color:var(--gold);border-color:#4B4B4B;')+'">Metal</button>'
+        +'<button data-gtype="metal" style="'+((!isTmb&&!isFol)?_gOn:_gOff)+'">Metal</button>'
+        +'<button data-gtype="truss" style="'+(isFol?_gOn:_gOff)+'">Follow Truss</button>'
         +'<button data-gtype="timber" style="flex:1;padding:3px 0;font-size:10px;font-weight:700;border-radius:4px;border:1px solid var(--border);cursor:pointer;'
           +(isTmb?'background:#8B6914;color:#fff;border-color:#8B6914;':'background:#f9fafc;color:var(--muted);')+'">Timber</button>'
         +'</div>';
@@ -16144,6 +16160,10 @@ function applyVoiceQuote(parsed, overlay) {
                     // Gable triangle — draw as vertical panel strips so ribs align with wall panels
                     // Enclosed walls: full triangle from 0→peak. Open walls: sh→peak only.
                     const gTriBot = (wCfg && wCfg.encl === 'open') ? _gSh : (wCfg && wCfg.encl === 'partial') ? wH : 0;
+                    // Open gable set to "Follow Truss": the metal hangs this far below the
+                    // roofline and follows it down, rather than stopping on one flat line.
+                    const _gFollow = !!(wCfg && wCfg.encl === 'open' && wCfg.gableType === 'truss');
+                    const _gBand = (((window.GABLE_FOLLOW || {}).bandFt) || 2) * Sc;
                     const gPanelW = 0.075; // match ribSpacing
                     // Build framed opening zones for this gable wall
                     // Include framed walk doors and windows in gable FO zones
@@ -16187,8 +16207,16 @@ function applyVoiceQuote(parsed, overlay) {
                             : ((foZone && !isNaN(foZone.hMax)) ? Math.max(gTriBot, foZone.hMax) : gTriBot);
                         if (isNaN(effectiveBot)) continue;
                         if (_inGableNotch && topL <= _gSh + 1e-6 && topR <= _gSh + 1e-6) continue; // nothing above eave here
-                        const botL = Math.min(effectiveBot, topL);
-                        const botR = Math.min(effectiveBot, topR);
+                        let botL = Math.min(effectiveBot, topL);
+                        let botR = Math.min(effectiveBot, topR);
+                        // Lift the bottom of this strip to a fixed depth under the roofline.
+                        // Flooring it at the eave is what makes the band taper out at the two
+                        // corners on its own, so neither corner needs a case of its own.
+                        if (_gFollow) {
+                            botL = Math.max(botL, topL - _gBand);
+                            botR = Math.max(botR, topR - _gBand);
+                        }
+                        if (botL >= topL - 1e-6 && botR >= topR - 1e-6) continue;
                         // In the notch, force the bottom to eave height so no lower wall draws,
                         // even through the wainscot branch.
                         if (_inGableNotch) {
@@ -18323,10 +18351,21 @@ function applyVoiceQuote(parsed, overlay) {
                 const gableWcfg = wallCfgs.find(w => w.id === gableId);
                 if (!gableWcfg || gableWcfg.encl !== 'open') return; // only for fully open gables
                 const zBase = s * sl / 2;
+                // "Follow Truss" leaves only a band under the roofline. These ribs were
+                // still being run from eave height to the roof, so they stood in the open
+                // air below the metal with nothing behind them.
+                const _gfOn   = (gableWcfg.gableType === 'truss');
+                const _gfCfg  = window.GABLE_FOLLOW || {};
+                const _gfBand = (_gfCfg.bandFt || 2) * Sc;
+                const _gfRibs = !!_gfCfg.ribs;
                 for (let x = -sw/2 + ribSpacing; x < sw/2; x += ribSpacing) {
                     const gableH = sh + (Q.w/2 - Math.abs(x/Sc)) * (Q.pitch/12) * Sc;
                     const ribTop = Math.min(gableH, sr);
-                    const ribBot = sh; // upper triangle starts at eave height
+                    let ribBot = sh; // upper triangle starts at eave height
+                    if (_gfOn) {
+                        if (!_gfRibs) continue;                        // no striations at all
+                        ribBot = Math.max(sh, ribTop - _gfBand);       // or kept inside the band
+                    }
                     if (ribTop <= ribBot) continue;
                     addGableWallRib(zBase + s*0.003, x, ribBot, ribTop);
                 }
@@ -18334,6 +18373,10 @@ function applyVoiceQuote(parsed, overlay) {
                 // the wall below is open, same as a roof-and-upper-gable end. A solid
                 // piece straddling the edge, not a face hung under it. The list has
                 // always bought it for an open gable end; it was never drawn.
+                // The J-channel runs dead straight at eave height. With the metal no
+                // longer coming down to it there is nothing for it to close, and it read
+                // as a black bar hanging across the open end.
+                if (!_gfOn || _gfCfg.jChannel)
                 { const _ogJcH = 0.022, _ogJcD = 0.014;
                   const _ogJcMat = new THREE.MeshLambertMaterial({ color: pc(trimColorName), side: THREE.DoubleSide });
                   const _ogPrev = window._spPart; window._spPart = 'jChannel';
@@ -28587,7 +28630,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M196-1130';
+window.SAUCE_BUILD = 'M198-1130';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
