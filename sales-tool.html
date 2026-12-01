@@ -8020,6 +8020,104 @@ window._spMark = function(grp, from, part, unit){
     });
   };
 
+  // ── SHOW POSTS: ONLY THE SIDE YOU ARE LOOKING AT ────────────────────────
+  // Show Posts used to draw every post straight through the building, so the
+  // facing wall's posts and the back wall's posts landed on top of each other
+  // and neither row could be read. The posts on the wall facing the camera now
+  // draw over the cladding as before; the ones on the far side are held back.
+  //
+  // The split is the plane through the middle of the building square to the
+  // camera. Stand at a corner and you keep the posts of both walls you can see
+  // and lose the two behind, which is what the eye expects. Interior posts sit
+  // on the plane itself and are never hidden by it.
+  window._postSideMode = false;   // Show Posts on AND walls up
+  window._postSideMeshes = null;
+  window._postSideMats = null;
+
+  // Gather the post meshes and their materials once per build.
+  window._postSideCollect = function(grps){
+    var meshes = [], mats = [];
+    ['posts','mainPosts'].forEach(function(gn){
+      var g = grps && grps[gn]; if (!g) return;
+      g.traverse(function(o){
+        if (!o.isMesh) return;
+        meshes.push(o);
+        var mm = Array.isArray(o.material) ? o.material : [o.material];
+        // The buried stubs and their pads belong to _footXray, which the section
+        // view drives with the walls hidden. Their meshes still go in the list
+        // above so the near-side rule hides the far ones, but their depth testing
+        // is left alone -- two owners fighting over it turned the section off.
+        var foot = window._footMats || [];
+        mm.forEach(function(m){
+          if (m && mats.indexOf(m) < 0 && foot.indexOf(m) < 0) mats.push(m);
+        });
+      });
+    });
+    window._postSideMeshes = meshes;
+    window._postSideMats = mats;
+  };
+
+  window._postSideState = function(){
+    try {
+      return (typeof _hiddenPostsShown !== 'undefined' && _hiddenPostsShown)
+          && (typeof _wallsVisible === 'undefined' || _wallsVisible);
+    } catch(e) { return false; }
+  };
+
+  // Let the near posts read through the cladding. Off again the moment the
+  // mode ends, so nothing is left drawing through a wall it should respect.
+  window._postSideXray = function(on){
+    var mats = window._postSideMats; if (!mats) return;
+    for (var i = 0; i < mats.length; i++) {
+      var m = mats[i]; if (!m) continue;
+      if (m.depthTest === !on) continue;
+      m.depthTest = !on; m.needsUpdate = true;
+    }
+  };
+
+  // Runs every frame. It only ever HIDES, and it puts back exactly what it hid,
+  // so the Show Posts and Hide Walls rules stay in charge of everything else.
+  window._postSideCull = function(cam){
+    var ms = window._postSideMeshes; if (!ms || !cam) return;
+    var on = !!window._postSideMode, i, o;
+    if (!on) {
+      for (i = 0; i < ms.length; i++) {
+        o = ms[i];
+        if (o.userData && o.userData._sideHid) { o.visible = true; o.userData._sideHid = false; }
+      }
+      return;
+    }
+    var cx = cam.position.x, cz = cam.position.z;
+    var len = Math.sqrt(cx*cx + cz*cz); if (len < 1e-6) return;
+    cx /= len; cz /= len;
+    for (i = 0; i < ms.length; i++) {
+      o = ms[i];
+      var far = (o.position.x * cx + o.position.z * cz) < 0;
+      if (far) {
+        if (o.visible) { o.userData = o.userData || {}; o.userData._sideHid = true; o.visible = false; }
+      } else if (o.userData && o.userData._sideHid) {
+        o.visible = true; o.userData._sideHid = false;
+      }
+    }
+  };
+
+  // One call to put the mode and the x-ray in step with the two toggles.
+  // Put back anything the near-side rule is holding, BEFORE a toggle works out
+  // visibility again. Without this, turning Show Posts off left the far wall's
+  // posts on screen: the toggle hid them and the rule promptly put them back.
+  window._postSideRestore = function(){
+    var ms = window._postSideMeshes; if (!ms) return;
+    for (var i = 0; i < ms.length; i++) {
+      var o = ms[i];
+      if (o.userData && o.userData._sideHid) { o.visible = true; o.userData._sideHid = false; }
+    }
+  };
+
+  window._postSideSync = function(){
+    window._postSideMode = window._postSideState();
+    try { window._postSideXray(window._postSideMode); } catch(e) {}
+  };
+
   window._shedRolesOff = function(){
     try { return ((window._Q || window.Q || {}).roofStyle === 'single'); } catch(e) { return false; }
   };
@@ -8576,6 +8674,7 @@ window.SauceParts = window.SauceParts || (function(){
     _labels.forEach(function(s){ try { s.parent.remove(s); } catch(e){} });
     _labels = []; _active = null;
     try { window._footXray(window._footXrayState()); } catch(e){}
+  try { window._postSideSync(); } catch(e){}
   }
 
   // Numbered boards. Counting coloured blocks by eye stops working somewhere
@@ -11160,6 +11259,7 @@ function vpTogglePosts() {
   if (_riNoWood()) return;   // red iron has no wood posts to show
   // Reveal/hide ONLY the posts behind fully-enclosed walls. Open-wall, interior,
   // and shed posts stay visible (exposed structural members).
+  try { window._postSideRestore(); } catch(e){}
   _hiddenPostsShown = !_hiddenPostsShown;
   // A single slope builds its own posts and keeps the generic ones hidden, so
   // forcing this group on would put a second set of posts on the building --
@@ -11197,6 +11297,7 @@ function vpTogglePosts() {
     });
   }
   try { window._footXray(window._footXrayState()); } catch(e){}
+  try { window._postSideSync(); } catch(e){}
 
   var btn = document.getElementById('vpPostToggle');
   if (btn) {
@@ -11562,6 +11663,7 @@ function vpToggleInterior() {
 function vpToggleWalls() {
   var d = window._3d;
   if (!d || !d.grps) return;
+  try { window._postSideRestore(); } catch(e){}
   _wallsVisible = !_wallsVisible;
   d.grps.wallPanels.visible = _wallsVisible;
   d.grps.walls.visible      = _wallsVisible;
@@ -11570,6 +11672,7 @@ function vpToggleWalls() {
     try { window._shedRoleApply(d.grps, _wallsVisible, _roofVisible); } catch(e){}
   }
   try { window._footXray(window._footXrayState()); } catch(e){}
+  try { window._postSideSync(); } catch(e){}
 
   var btn = document.getElementById('vpWallToggle');
   if (btn) {
@@ -22227,7 +22330,9 @@ function applyVoiceQuote(parsed, overlay) {
         rrx.domElement.addEventListener('touchmove', e => { e.preventDefault(); if (e.touches.length === 2) { const dx = e.touches[0].clientX - e.touches[1].clientX, dy = e.touches[0].clientY - e.touches[1].clientY; const nd = Math.sqrt(dx * dx + dy * dy); if (pinchDist > 0) { di = Math.max(0.5, Math.min(25, di - (nd - pinchDist) * .04)); } pinchDist = nd; } }, { passive: false });
         rrx.domElement.addEventListener('touchend', e => { if (e.touches.length < 2) pinchDist = 0; });
         const _myGen = window._buildGen||0;
-        (function anim() { if((window._buildGen||0)!==_myGen||!rrx) return; requestAnimationFrame(anim); window._camTh=th; window._camPh=ph; window._camDi=di; setC(); dimLabels.forEach(l=>{l.quaternion.copy(cam.quaternion);}); rrx.render(scene,cam); })();
+        (function anim() { if((window._buildGen||0)!==_myGen||!rrx) return; requestAnimationFrame(anim); window._camTh=th; window._camPh=ph; window._camDi=di; setC(); dimLabels.forEach(l=>{l.quaternion.copy(cam.quaternion);});
+          try { if (window._postSideCull) window._postSideCull(cam); } catch(e) {}
+          rrx.render(scene,cam); })();
 
         // ── TRUSS RENDERING ───────────────────────────────────────────────────
         if (!isSingleSlope) {
@@ -23768,6 +23873,7 @@ function applyVoiceQuote(parsed, overlay) {
         try { window._shedStudFrame(grps, Sc); } catch(e) {}
         try { window._postBuyTag(grps, Sc); } catch(e) {}
         try { window._postFootings(grps, Sc); } catch(e) {}
+        try { window._postSideCollect(grps); window._postSideSync(); } catch(e) {}
         if (typeof _wallsVisible    !== 'undefined') { grps.wallPanels.visible = _wallsVisible; grps.walls.visible = _wallsVisible; grps.doors.visible = _wallsVisible; }
         if (typeof _roofVisible     !== 'undefined') {
           grps.roof.visible = _roofVisible;
@@ -28630,7 +28736,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M198-1130';
+window.SAUCE_BUILD = 'M200-1201';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
