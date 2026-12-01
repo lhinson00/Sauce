@@ -28736,7 +28736,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M200-1201';
+window.SAUCE_BUILD = 'M201-1201';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -34981,6 +34981,8 @@ async function doAddressLookup(addrOverride) {
 
   // Apply results
   var _prevMiles        = parseFloat(_cachedMileage) || 0;
+  var _prevCounty       = _cachedCounty || '';
+  var _prevZip          = _cachedZip || '';
   _cachedMileage        = mileage;
   window._cachedMileage = mileage;
   try { if (window.syncLongMileageRow) window.syncLongMileageRow(); } catch(e) {}
@@ -35013,7 +35015,12 @@ async function doAddressLookup(addrOverride) {
   // stale, which is why touching any unrelated control appeared to fix it. A
   // distance that actually changed now runs the same path a real edit runs, so
   // the quote is right the moment the lookup returns and not one click later.
-  if (mileage !== _prevMiles) {
+  // The distance is not the only thing this lookup brings back. The county sets
+  // the concrete zone, and gating the re-price on mileage alone meant a job that
+  // moved to another county at a similar distance -- or one where the distance
+  // service simply failed and stayed at zero -- kept the previous job's concrete
+  // rate. The county is what the money turns on, so it gets the same treatment.
+  if (mileage !== _prevMiles || county !== _prevCounty || zip !== _prevZip) {
     try { scheduleBuild(); } catch(e) {}
     try {
       if (document.getElementById('sauceMaterialsModal') && window._matActiveKey) {
@@ -54895,11 +54902,51 @@ window.SauceConcrete.defaultZone = function() {
   return (z >= 1 && z <= 3) ? z : 1;
 };
 
-window.SauceConcrete.getZone = function(county) {
+// Zip prefix → zone, used ONLY when the county lookup comes back empty. The
+// county map above is still what prices a job; this is the net under it. It
+// existed as nothing at all, so an address that failed to resolve a county was
+// quietly priced at the default zone -- which on this profile is Middle TN, so
+// a West Tennessee job billed Middle rates and said nothing about it.
+//
+// First match wins, longest prefix first. Edit freely: it is read on every
+// lookup and a company outside Tennessee can empty it or replace it.
+window.CONCRETE_ZIP_ZONES = {
+  '370': 2, '371': 2, '372': 2,    // Nashville and Middle TN
+  '373': 3, '374': 3,              // Chattanooga / Cleveland
+  '376': 3, '377': 3, '378': 3, '379': 3,  // Tri-Cities and Knoxville
+  '380': 1, '381': 1,              // Memphis
+  '382': 1, '383': 1,              // Jackson and northwest TN
+  '384': 2, '385': 2               // Columbia, Lawrenceburg, Cookeville
+};
+
+// Was the last zone worked out from a zip rather than a county? The salesman
+// is told, so a guessed region is never mistaken for a looked-up one.
+window.SauceConcrete.lastZoneFromZip = false;
+
+window.SauceConcrete.zoneFromZip = function(zip) {
+  var z = String(zip || '').replace(/[^0-9]/g, '');
+  if (z.length < 3) return 0;
+  var map = window.CONCRETE_ZIP_ZONES || {};
+  for (var len = 5; len >= 3; len--) {
+    var k = z.slice(0, len);
+    if (map[k]) return parseInt(map[k], 10) || 0;
+  }
+  return 0;
+};
+
+window.SauceConcrete.getZone = function(county, zip) {
+  window.SauceConcrete.lastZoneFromZip = false;
   // Flat pricing ignores geography entirely — every job uses the one rate set.
   if (window.SauceConcrete.mode() !== 'zones') return 1;
   var dz = window.SauceConcrete.defaultZone();
-  if (!county) return dz;
+  if (!county) {
+    // No county came back. Try the zip before falling back to the default,
+    // and say so, rather than silently pricing another end of the state.
+    var zc = (zip === undefined) ? (window._cachedZip || '') : zip;
+    var zz = window.SauceConcrete.zoneFromZip(zc);
+    if (zz) { window.SauceConcrete.lastZoneFromZip = true; return zz; }
+    return dz;
+  }
   var key = county.toUpperCase().trim().replace(/\s+COUNTY$/i,'').trim();
   var zone = window.SauceConcrete.COUNTY_ZONES[key];
   // A county the company hasn't mapped uses its default zone.
@@ -59999,12 +60046,21 @@ window.openConcreteModal = function(forcedType) {
   var zoneLabel = document.createElement('div');
   zoneLabel.style.cssText = 'font-size:11px;flex:1;';
   function updateZoneLabel() {
-    var z = SC.getZone(county);
-    zoneLabel.innerHTML = z
+    // Read the county as it stands, not as it stood when the modal opened. The
+    // address lookup lands a second or two later, so a modal opened first kept
+    // showing the region from before and the two disagreed with each other.
+    county = window._cachedCounty || county || '';
+    var _z  = window._cachedZip || '';
+    var z = SC.getZone(county, _z);
+    var fromZip = !!SC.lastZoneFromZip;
+    zoneLabel.innerHTML = (z && county)
       ? '<span style="color:#4ade80;font-weight:700;">' + county + ' → ' + SC.RATES[z].label + '</span>'
-      : county
-        ? '<span style="color:#f59e0b;">Out-of-state / unmapped — defaulting to East TN pricing</span>'
-        : '<span style="color:#888;">No address — enter zip below</span>';
+      : (z && fromZip)
+        ? '<span style="color:#fbbf24;font-weight:700;">No county found — priced ' + SC.RATES[z].label
+          + ' from zip ' + _z + '. Check it.</span>'
+        : county
+          ? '<span style="color:#f59e0b;">Out-of-state / unmapped — using the default zone</span>'
+          : '<span style="color:#888;">No address — enter zip below</span>';
   }
   updateZoneLabel();
   zoneBar.appendChild(zoneLabel);
