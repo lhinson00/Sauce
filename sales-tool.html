@@ -639,6 +639,9 @@ body.matlist-docked #inputsBar{right:var(--matdock-w);}
 .ps-dd-lbl{font-size:8px;font-weight:700;text-transform:uppercase;letter-spacing:1px;color:rgba(255,255,255,.35);}
 .ps-dd-val{font-family:'Outfit',sans-serif;font-size:13px;font-weight:800;color:#f0f3f7;}
 .ps-dd-val.pending{color:rgba(255,255,255,.2);font-size:11px;}
+.ps-dd-sf{font-size:8px;font-weight:700;color:rgba(255,255,255,.34);letter-spacing:.3px;margin-top:1px;white-space:nowrap;}
+.ps-dd-item.ps-dd-persf .ps-dd-lbl{color:rgba(var(--gold-rgb),.7);}
+.ps-dd-item.ps-dd-persf .ps-dd-val{color:var(--gold);}
 .ps-dd-grid-detail{grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:4px 0;}
 .ps-dd-grid-detail .ps-dd-item{padding:3px 10px;border-right:none;border-bottom:1px solid rgba(255,255,255,.05);}
 .ps-dd-grid-detail .ps-dd-lbl{font-size:8px;color:rgba(255,255,255,.3);}
@@ -28767,7 +28770,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M207-1202';
+window.SAUCE_BUILD = 'M208-1202';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -37821,6 +37824,51 @@ function setPriceStripCalculating() {
 
 // Main price update function — called by schedulePrice()
 
+// Covered square footage: the main building plus every side shed, wrap and
+// gable extension. One number for all four figures, so material, concrete and
+// labor per square foot still add up to the total per square foot. Measured
+// over everything under roof, which is what a shed-heavy job is actually
+// selling -- dividing by the main building alone would read high on exactly
+// the jobs where the number matters most.
+window.sauceCoveredSqft = function() {
+  try {
+    var Q = window._Q || {};
+    var area = (Q.w || 0) * (Q.l || 0);
+    (window._shedConfigs || []).forEach(function(sc) {
+      if (sc && sc.w && sc.l) area += shedConcreteSqft(sc, Q);
+    });
+    return Math.round(area);
+  } catch (e) { return 0; }
+};
+
+// The six breakdown panels share one shape, so the per-sqft lines are built
+// once from script rather than copied into six blocks of markup that would
+// then have to be kept in step by hand.
+window._buildPerSqftRows = function() {
+  ['ps_','ps2_','ps3_','ps4_','ps5_','ps6_'].forEach(function(pre) {
+    ['material','labor','concrete'].forEach(function(k) {
+      var v = document.getElementById(pre + k);
+      if (!v || document.getElementById(pre + k + '_sf')) return;
+      var sub = document.createElement('div');
+      sub.className = 'ps-dd-sf';
+      sub.id = pre + k + '_sf';
+      v.parentNode.appendChild(sub);
+    });
+    var mat = document.getElementById(pre + 'material');
+    if (mat && !document.getElementById(pre + 'persf_row')) {
+      var grid = mat.closest('.ps-dd-grid');
+      if (grid) {
+        var row = document.createElement('div');
+        row.className = 'ps-dd-item ps-dd-persf';
+        row.id = pre + 'persf_row';
+        row.innerHTML = '<div class="ps-dd-lbl" id="' + pre + 'persf_lbl">Per Sq Ft</div>'
+                      + '<div class="ps-dd-val" id="' + pre + 'persf">\u2014</div>';
+        grid.appendChild(row);
+      }
+    }
+  });
+};
+
 function adjustShellForBreakdownBar() {
   if (window._customerMode) {
     document.body.style.setProperty('--breakdown-bar-h', '0px');
@@ -37835,6 +37883,32 @@ function adjustShellForBreakdownBar() {
   var ib = document.getElementById('inputsBar');
   var ibH = (ib && ib.classList.contains('visible')) ? ib.offsetHeight : 0;
   document.body.style.setProperty('--inputs-bar-h', ibH + 'px');
+
+  // The bar was measured when it was opened and never again, so anything that
+  // made it taller afterwards -- prices filling in, a discount line appearing,
+  // now the per-sqft lines -- left the panel beneath it sitting too high and
+  // the bar covering the top of the first card. Watching the two bars keeps
+  // the offset honest whatever changes inside them.
+  if (!window._barObsOn && typeof ResizeObserver !== 'undefined') {
+    window._barObsOn = true;
+    try {
+      var ro = new ResizeObserver(function() {
+        if (window._barObsBusy) return;
+        window._barObsBusy = true;
+        requestAnimationFrame(function() {
+          window._barObsBusy = false;
+          var w2 = document.querySelector('.ps-dropdowns-wrap');
+          if (!w2 || window._customerMode || window.innerWidth <= 700) return;
+          var h2 = w2.offsetHeight;
+          var cur = parseFloat(getComputedStyle(document.body).getPropertyValue('--breakdown-bar-h')) || 0;
+          if (Math.abs(h2 - cur) > 0.5) document.body.style.setProperty('--breakdown-bar-h', h2 + 'px');
+        });
+      });
+      if (wrap) ro.observe(wrap);
+      var ib2 = document.getElementById('inputsBar');
+      if (ib2) ro.observe(ib2);
+    } catch(e) { window._barObsOn = false; }
+  }
 }
 
 function populatePriceBlock(prefix, r) {
@@ -37855,6 +37929,32 @@ function populatePriceBlock(prefix, r) {
   p(prefix+'mft', r.mft ? fmtPrice(r.mft) : '—');
   var tot = document.getElementById(prefix+'total');
   if (tot) { tot.textContent = fmtPriceFull(r.total); tot.classList.remove('pending'); tot.classList.add('highlight'); }
+
+  // Per square foot, over everything under roof.
+  try {
+    window._buildPerSqftRows();
+    var _area = window.sauceCoveredSqft();
+    var _num = function(v) {
+      return (typeof v === 'number') ? v
+           : (parseFloat(String(v == null ? '' : v).replace(/[^0-9.-]/g, '')) || 0);
+    };
+    var _sf = function(id, v) {
+      var el = document.getElementById(id); if (!el) return;
+      var n = _num(v);
+      el.textContent = (_area > 0 && n > 0) ? ('$' + (n / _area).toFixed(2) + '/sf') : '';
+    };
+    _sf(prefix + 'material_sf', r.materialOnly);
+    _sf(prefix + 'labor_sf',    (_miles > 200 && r.laborBeyond200 > 0) ? r.laborBeyond200 : r.labor);
+    _sf(prefix + 'concrete_sf', r.concrete);
+    var _pl = document.getElementById(prefix + 'persf_lbl');
+    if (_pl) _pl.textContent = _area > 0 ? ('Per Sq Ft \u00B7 ' + _area.toLocaleString('en-US') + ' sf') : 'Per Sq Ft';
+    var _pv = document.getElementById(prefix + 'persf');
+    if (_pv) {
+      var _t = _num(r.total);
+      _pv.textContent = (_area > 0 && _t > 0) ? ('$' + (_t / _area).toFixed(2)) : '\u2014';
+      _pv.classList.remove('pending');
+    }
+  } catch(e) {}
 
   // Material detail breakdown
   var detailWrap = document.getElementById(prefix+'matdetail');
