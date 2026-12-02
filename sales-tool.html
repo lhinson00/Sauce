@@ -28736,7 +28736,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M201-1201';
+window.SAUCE_BUILD = 'M203-1202';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -50642,7 +50642,14 @@ window.SauceRates = (function() {
       metalLedge: 0,
       wireMesh: 0,
       rebar: 0,
-      stamped: 0
+      stamped: 0,
+      // A 2x2 is a two foot by two foot square of the slab poured deeper than
+      // the rest of it, for extra support under something heavy -- a car lift
+      // post, a mezzanine column. Priced per EACH, not per sqft: the square is
+      // the same size whatever the slab measures, so the slab area has nothing
+      // to do with what it costs. Unlike the other add-ons this one ships with a
+      // real number because it was given one; change it here or in Rates.
+      postBase2x2: 125
     },
     // Demo pricing. On until a registered company turns it off in Rates; the
     // setting travels with the rate profile, not with one browser.
@@ -51017,6 +51024,7 @@ window.SauceRates = (function() {
     minSlab: 'Minimum — flat slab', minMono: 'Minimum — monolithic',
     psi5000: '5,000 PSI upgrade ($/sqft)', metalLedge: 'Metal ledge ($/sqft)',
     wireMesh: 'Wire mesh ($/sqft)', rebar: 'Rebar ($/sqft)', stamped: 'Stamped ($/sqft)',
+    postBase2x2: '2x2 ($/each)',
     base: 'Base labor ($/sqft and minimum)', rg: 'Roof & gable', rg2: '1-2 walls enclosed',
     rg3: '3 walls enclosed', enclosed: 'Fully enclosed', stud: 'Stud framed',
     rate: 'rate', min: 'minimum',
@@ -51709,7 +51717,9 @@ window.SauceRates = (function() {
       +  cNum('metalLedge', 'Metal ledge',       _cRate('metalLedge'))
       +  cNum('wireMesh',   'Wire mesh',         _cRate('wireMesh'))
       +  cNum('rebar',      'Rebar',             _cRate('rebar'))
-      +  cNum('stamped',    'Stamped',           _cRate('stamped'));
+      +  cNum('stamped',    'Stamped',           _cRate('stamped'))
+      +  '<div style="margin:16px 0 2px;font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:1px;color:#8f8f8f;">Add-ons (each)</div>'
+      +  cNum('postBase2x2', '2x2 (each)', _cRate('postBase2x2'));
 
     return h;
   }
@@ -55050,6 +55060,20 @@ window.SauceConcrete.calculate = function(county, sqft, opts) {
 
   // Stamped
   if (opts.stamped) _optLine('stamped', 'Stamped Concrete', 'stamped');
+
+  // 2x2s -- two foot squares of the slab poured deeper for extra support under
+  // a car lift post, a mezzanine column, anything heavy. Flat price per square,
+  // so it does NOT go through _optLine, which multiplies by slab area. Main slab
+  // only, so it can only be charged once on a quote.
+  var _pb = opts.postBases;
+  if (_pb && _pb.on && (parseInt(_pb.qty) || 0) > 0) {
+    var _pbQty  = parseInt(_pb.qty) || 0;
+    var _pbRate = window.SauceRates.v('concrete.postBase2x2');
+    lines.push({
+      label: '2x2  |  ' + _pbQty + ' @ $' + _pbRate.toFixed(2) + ' each',
+      amount: _pbQty * _pbRate
+    });
+  }
 
   var subtotal = lines.reduce(function(s, l) { return s + l.amount; }, 0);
 
@@ -60146,7 +60170,7 @@ window.openConcreteModal = function(forcedType) {
   resultsDiv.style.cssText = 'background:#383838;border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:3px;';
 
   // Build options UI for a section — chip-based, intuitive
-  function buildOptsUI(labelText, sqft, savedOpts, onChange, isStudFrame) {
+  function buildOptsUI(labelText, sqft, savedOpts, onChange, isStudFrame, isMain) {
     var wrap = document.createElement('div');
     wrap.style.cssText = 'background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);border-radius:12px;padding:14px;transition:border-color .2s;';
 
@@ -60308,7 +60332,38 @@ window.openConcreteModal = function(forcedType) {
     var stampedChk    = makeCheckbox('Stamped  +$10.00/sqft', '_', savedSt);
     extrasRow.appendChild(metalLedgeChk);
     extrasRow.appendChild(stampedChk);
+
+    // 2x2s. One box; ticking it asks only how many. How deep each one is poured
+    // is a detail for the crew, not a number that changes the price, so the box
+    // does not ask for it. Main slab only -- a lift or a mezzanine column stands
+    // on the building floor, and keeping it off the sheds means it can only be
+    // charged once on a quote.
+    var pbChk = null, pbQtyEl = null, pbRow = null;
+    if (isMain) {
+      var _pbS = (savedOpts && savedOpts.postBases) || {};
+      pbChk = makeCheckbox('2x2', '_', !!_pbS.on);
+      extrasRow.appendChild(pbChk);
+    }
     extrasGroup.appendChild(extrasRow);
+    if (isMain) {
+      pbRow = document.createElement('div');
+      pbRow.style.cssText = 'display:flex;gap:6px;align-items:center;margin-top:6px;';
+      var _pbS2 = (savedOpts && savedOpts.postBases) || {};
+      pbQtyEl = document.createElement('input');
+      pbQtyEl.type = 'number'; pbQtyEl.min = '0'; pbQtyEl.placeholder = 'Qty';
+      pbQtyEl.value = (_pbS2.qty === 0 || _pbS2.qty == null) ? '' : _pbS2.qty;
+      pbQtyEl.style.cssText = 'width:58px;padding:5px 7px;border-radius:7px;border:1px solid rgba(255,255,255,.12);'
+        + 'background:rgba(255,255,255,.04);color:#f0f3f7;font-size:11px;font-weight:700;font-family:Outfit,sans-serif;';
+      pbQtyEl.oninput = onChange;
+      var _pbTxt = document.createElement('span');
+      _pbTxt.textContent = '2x2 bases';
+      _pbTxt.style.cssText = 'font-size:10px;color:#888;font-weight:700;white-space:nowrap;';
+      pbRow.appendChild(pbQtyEl); pbRow.appendChild(_pbTxt);
+      extrasGroup.appendChild(pbRow);
+      var _pbSync = function() { pbRow.style.display = pbChk.getValue() ? 'flex' : 'none'; };
+      pbChk.querySelector('input[type=checkbox]').addEventListener('change', _pbSync);
+      _pbSync();
+    }
     optsWrap.appendChild(extrasGroup);
 
     // Auto-set metal ledge when footers selected
@@ -60342,7 +60397,12 @@ window.openConcreteModal = function(forcedType) {
         psi:           parseInt(psiChips.getValue()),
         reinforcement: reinforcement,
         metalLedge:    isStudFrame ? true : metalLedgeChk.getValue(), // stud/BB always metal ledge
-        stamped:       stampedChk.getValue()
+        stamped:       stampedChk.getValue(),
+        // Only the main slab builds these controls; a shed keeps whatever it
+        // was saved with, which is nothing.
+        postBases:     pbChk
+                         ? { on: pbChk.getValue(), qty: parseInt(pbQtyEl.value) || 0 }
+                         : (savedOpts ? savedOpts.postBases : undefined)
       };
     };
 
@@ -60439,7 +60499,7 @@ window.openConcreteModal = function(forcedType) {
     var _slabSaved2 = (savedOpts && savedOpts.type !== 'piers') ? Object.assign({}, savedOpts, { included: true }) : { included: true };
     // Stud frame always requires footers + metal ledge — override any stale saved value
     if (_isStudFr) { _slabSaved2.footers = true; _slabSaved2.metalLedge = true; }
-    var slabOptsWrap2 = buildOptsUI('', mainSqft, _slabSaved2, onChange, _isStudFr);
+    var slabOptsWrap2 = buildOptsUI('', mainSqft, _slabSaved2, onChange, _isStudFr, true);
     slabOptsWrap2.style.cssText = 'display:' + (_mode==='slab' ? 'flex' : 'none') + ';flex-direction:column;gap:10px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06);border-radius:10px;padding:10px;margin-top:2px;';
 
     pierBtn2.onclick = function() { _mode='piers'; styleModeChips2(); slabOptsWrap2.style.display='none'; pierInfoRow2.style.display='flex'; onChange(); };
