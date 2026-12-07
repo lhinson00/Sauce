@@ -3036,6 +3036,58 @@ window.PURCHASE_FLYER = window.PURCHASE_FLYER || {
 // the header - only part of it ever shows as a flat face - so drawing the full
 // 2' made the band, and the gable ends that follow it, look over-deep.
 window.SKIRT_VIEW = window.SKIRT_VIEW || { faceFt: 1.0 };
+
+// ── 3D SNAPSHOT FRAMING ─────────────────────────────────────────────────────
+// Aims the camera at the building and fills the frame. Two things were wrong
+// with standing at a fixed distance of 13 and calling setC():
+//   1. 13 is a long way from a 24x30, which came out a speck in the grass,
+//      while a big building ran past the edge. Distance now comes from the
+//      building's own size and the camera's field of view.
+//   2. Nothing set the camera's aspect to the picture being captured, so the
+//      render was made at the on-screen viewport's shape and then stretched
+//      into the sheet's. That is what made everything look narrow.
+// margin is the breathing room around the building: 1.0 is tight to the edges.
+window.SNAP_VIEW = window.SNAP_VIEW || { margin: 1.08 };
+window._snapFrame = function(d3, th, ph, capW, capH) {
+  var Q = window._Q || {};
+  var SC = 0.1;                                   // 1 ft in scene units
+  // Half-extents from the centre, sheds included. A shed sits on one side, so
+  // it adds its full width to that side's reach, not half of it.
+  var shedLR = 0, shedFB = 0;
+  (window._shedConfigs || []).forEach(function(sc) {
+    if (!sc || !sc.w) return;
+    var v = parseFloat(sc.w) || 0;
+    if (sc.wall === 'left' || sc.wall === 'right') shedLR = Math.max(shedLR, v);
+    else                                          shedFB = Math.max(shedFB, v);
+  });
+  var ridge = (parseFloat(Q.h) || 14)
+            + ((parseFloat(Q.w) || 40) / 2) * ((parseFloat(Q.pitch) || 4) / 12);
+  var halfW = ((parseFloat(Q.w) || 40) / 2 + shedLR) * SC;
+  var halfL = ((parseFloat(Q.l) || 60) / 2 + shedFB) * SC;
+  var halfV = (ridge / 2) * SC;
+  // Fit the sphere around the whole building, not a flat face of it. Sizing on
+  // the face alone ignored how far the building reaches TOWARDS the lens, and
+  // put the camera inside it.
+  var r = Math.sqrt(halfW*halfW + halfL*halfL + halfV*halfV);
+  var asp   = capW / capH;
+  var halfFovV = ((d3.cam.fov || 38) * Math.PI / 180) / 2;
+  var halfFovH = Math.atan(Math.tan(halfFovV) * asp);
+  var m = parseFloat((window.SNAP_VIEW || {}).margin);
+  if (!isFinite(m) || m <= 0) m = 1.08;
+  var D = (r / Math.sin(Math.min(halfFovV, halfFovH))) * m;
+  d3.cam.aspect = asp; d3.cam.updateProjectionMatrix();
+  d3.cam.position.set(D * Math.sin(th) * Math.cos(ph),
+                      halfV + D * Math.sin(ph),
+                      D * Math.cos(th) * Math.cos(ph));
+  d3.cam.lookAt(0, halfV, 0);
+};
+// Put the camera back the way the live viewport needs it.
+window._snapRestore = function(d3, w, h) {
+  try {
+    if (w > 0 && h > 0) { d3.cam.aspect = w / h; d3.cam.updateProjectionMatrix(); }
+    d3.setC();
+  } catch (e) {}
+};
 window._skirtDropSc = function(Sc) {
   var f = parseFloat((window.SKIRT_VIEW || {}).faceFt);
   if (!isFinite(f) || f < 0) f = 1;
@@ -28493,7 +28545,11 @@ function generatePostLayout(quiet) {
     if(d3&&d3.rrx){
         var origTh=d3.th,origPh=d3.ph,origDi=d3.di;
         // Resize renderer to fixed large size for quality captures on all devices
-        var capW=1200,capH=700;
+        // Capture at the shape of the box it lands in on the sheet, so the
+        // picture is never stretched to fit. Box: PW-MG*2 wide, and tall from
+        // MG+28 down to the footer strip - the same numbers used below.
+        var _boxW = PW - MG*2, _boxH = PH - (MG+28) - MG - 14;
+        var capW = 1200, capH = Math.round(capW * _boxH / _boxW);
         d3.rrx.setSize(capW,capH);
         if(d3.dimLabels)d3.dimLabels.forEach(function(l){l.visible=false;});
         var views=[
@@ -28505,7 +28561,8 @@ function generatePostLayout(quiet) {
         var snaps=[];
         for(var vi=0;vi<views.length;vi++){
             var rv=views[vi];
-            d3.th=rv.th;d3.ph=rv.ph;d3.di=rv.di;d3.setC();
+            d3.th=rv.th;d3.ph=rv.ph;d3.di=rv.di;
+            window._snapFrame(d3, rv.th, rv.ph, capW, capH);
             d3.rrx.render(d3.scene,d3.cam);
             snaps.push({name:rv.name,data:d3.rrx.domElement.toDataURL('image/jpeg',0.88)});
         }
@@ -28515,7 +28572,8 @@ function generatePostLayout(quiet) {
         var vpH = vpEl ? vpEl.clientHeight : 400;
         d3.rrx.setSize(vpW, vpH);
         d3.rrx.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-        d3.th=origTh;d3.ph=origPh;d3.di=origDi;d3.setC();
+        d3.th=origTh;d3.ph=origPh;d3.di=origDi;
+        window._snapRestore(d3, vpW, vpH);
         d3.rrx.render(d3.scene,d3.cam);
         if(d3.dimLabels)d3.dimLabels.forEach(function(l){l.visible=true;});
 
@@ -29272,7 +29330,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M225-1207';
+window.SAUCE_BUILD = 'M226-1207';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -29655,14 +29713,17 @@ function captureBuildingViews() {
     ];
     var out = [];
     for (var i = 0; i < views.length; i++) {
-      d3.th = views[i].th; d3.ph = views[i].ph; d3.di = views[i].di; d3.setC();
+      d3.th = views[i].th; d3.ph = views[i].ph; d3.di = views[i].di;
+      window._snapFrame(d3, views[i].th, views[i].ph, 320, 213);
       d3.rrx.render(d3.scene, d3.cam);
       out.push(d3.rrx.domElement.toDataURL('image/jpeg', 0.6));
     }
     var vp = document.getElementById('qgRV') || document.querySelector('.vp-container');
-    d3.rrx.setSize(vp ? vp.clientWidth : window.innerWidth, vp ? vp.clientHeight : 400);
+    var _vw = vp ? vp.clientWidth : window.innerWidth, _vh = vp ? vp.clientHeight : 400;
+    d3.rrx.setSize(_vw, _vh);
     d3.rrx.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    d3.th = oTh; d3.ph = oPh; d3.di = oDi; d3.setC();
+    d3.th = oTh; d3.ph = oPh; d3.di = oDi;
+    window._snapRestore(d3, _vw, _vh);
     d3.rrx.render(d3.scene, d3.cam);
     if (d3.dimLabels) d3.dimLabels.forEach(function (l) { l.visible = true; });
     return out;
