@@ -3045,6 +3045,269 @@ window.EMAIL_COPY = window.EMAIL_COPY || {
   prefillSelf: true,
   noPrefill: ['lain.hinson']
 };
+
+/* ============================================================
+   BUILD SEQUENCE - the building assembles itself in the viewport.
+   Blueprint first, then each stage fills in to the real thing, on
+   the same site scene the customer already sees.
+
+   View only. It swaps materials and visibility and puts them back
+   exactly as they were; it reads the model that is already built and
+   never touches the configuration, the material list or pricing.
+
+   Every stage, its wording and its length is editable below.
+   ============================================================ */
+window.BUILD_ANIM = window.BUILD_ANIM || {
+  orbit:        true,
+  orbitSpeed:   0.10,   // radians per second
+  startWide:    1.45,   // camera pulls in from this multiple of normal
+  ghostColor:   0x4da3ff,
+  ghostOpacity: 0.16,
+  holeColor:    0x4a3728,
+  concColor:    0xb9b9b4,
+  caption:      true,
+  stages: [
+    { key:'site',     label:'Site prepared',          secs:1.2, groups:[] },
+    { key:'layout',   label:'Building laid out',      secs:1.8, groups:[] },
+    { key:'holes',    label:'Post holes dug',         secs:1.8, groups:[] },
+    { key:'posts',    label:'Posts set',              secs:2.4, groups:['mainPosts','posts'] },
+    { key:'concrete', label:'Concrete poured',        secs:1.8, groups:['slab'] },
+    { key:'framing',  label:'Headers and framing',    secs:2.0, groups:['framing'] },
+    { key:'trusses',  label:'Trusses set',            secs:2.4, groups:['trusses'] },
+    { key:'roof',     label:'Purlins and roof metal', secs:2.4, groups:['roof'] },
+    { key:'walls',    label:'Girts and bracing',      secs:1.8, groups:['walls'] },
+    { key:'skin',     label:'Wall metal',             secs:2.2, groups:['wallPanels'] },
+    { key:'doors',    label:'Doors and windows',      secs:1.6, groups:['doors'] },
+    { key:'sheds',    label:'Side sheds and interior',secs:1.8, groups:['shed','loft','interior','redIron'] },
+    { key:'done',     label:'Finished building',      secs:2.6, groups:[] }
+  ]
+};
+
+(function(){
+  var BA = {};
+  window.BuildAnim = BA;
+  BA.running = false;
+
+  var _held = [];      // {m, mat, vis} - put back exactly as found
+  var _order = [];     // stage key -> meshes, pre-sorted for the sweep
+  var _temp = null;    // holes and concrete collars, removed on stop
+  var _ghost = null;
+  var _raf = 0, _t0 = 0, _gen = -1;
+  var _cam0 = null, _dims0 = null;
+  var _cap = null, _bar = null;
+
+  function D3(){ return window._3d; }
+  function CFG(){ return window.BUILD_ANIM; }
+  function stages(){ return (CFG().stages || []); }
+  function total(){ return stages().reduce(function(n,s){ return n + (s.secs||1); }, 0); }
+
+  function host(){ return document.getElementById('qgRV'); }
+
+  // ---- capture -------------------------------------------------------------
+  function capture(){
+    var d = D3(); if (!d || !d.grps) return false;
+    _held = []; _order = {};
+    var T = THREE, seen = [];
+    stages().forEach(function(st){
+      var arr = [];
+      (st.groups||[]).forEach(function(k){
+        var g = d.grps[k]; if (!g) return;
+        g.traverse(function(o){
+          if ((o.isMesh || o.isLine) && seen.indexOf(o) < 0) { seen.push(o); arr.push(o); }
+        });
+      });
+      // sweep along the length of the building so a stage reads as a build,
+      // not as everything blinking on at once
+      var p = new T.Vector3();
+      arr.forEach(function(o){ o.getWorldPosition(p); o.__baSort = p.z * 1000 + p.x; });
+      arr.sort(function(a,b){ return a.__baSort - b.__baSort; });
+      _order[st.key] = arr;
+    });
+    seen.forEach(function(o){ _held.push({ m:o, mat:o.material, vis:o.visible }); });
+    return _held.length > 0;
+  }
+
+  function restore(){
+    _held.forEach(function(h){ h.m.material = h.mat; h.m.visible = h.vis; });
+    _held = []; _order = {};
+    var d = D3();
+    if (_temp && d) { try { d.scene.remove(_temp); } catch(e){} }
+    _temp = null;
+    if (_ghost) { try { _ghost.dispose(); } catch(e){} _ghost = null; }
+    if (d && d.grps && d.grps.dims && _dims0 !== null) d.grps.dims.visible = _dims0;
+    _dims0 = null;
+    if (d && _cam0) { d.th = _cam0.th; d.ph = _cam0.ph; d.di = _cam0.di; try { d.setC(); } catch(e){} }
+    _cam0 = null;
+  }
+
+  // ---- holes and concrete, built from where the posts actually stand -------
+  function buildTemp(){
+    var d = D3(), T = THREE;
+    var g = new T.Group();
+    var holeMat = new T.MeshBasicMaterial({ color: CFG().holeColor });
+    var concMat = new T.MeshBasicMaterial({ color: CFG().concColor });
+    var p = new T.Vector3(), spots = [];
+    ['mainPosts','posts'].forEach(function(k){
+      var src = d.grps[k]; if (!src) return;
+      src.children.forEach(function(o){
+        o.getWorldPosition(p);
+        spots.push({ x:p.x, z:p.z });
+      });
+    });
+    var hg = new T.CylinderGeometry(0.075, 0.075, 0.50, 10);
+    var cg = new T.CylinderGeometry(0.115, 0.115, 0.14, 12);
+    spots.forEach(function(sp){
+      var h = new T.Mesh(hg, holeMat); h.position.set(sp.x, -0.25, sp.z); h.visible = false; h.__ba='hole'; g.add(h);
+      var c = new T.Mesh(cg, concMat); c.position.set(sp.x, -0.07, sp.z); c.visible = false; c.__ba='conc'; g.add(c);
+    });
+    d.scene.add(g);
+    _temp = g;
+  }
+
+  function tempOf(kind){
+    if (!_temp) return [];
+    return _temp.children.filter(function(o){ return o.__ba === kind; });
+  }
+
+  // ---- caption -------------------------------------------------------------
+  function caption(txt, frac){
+    if (!CFG().caption) return;
+    if (!_cap) {
+      var h = host(); if (!h) return;
+      if (getComputedStyle(h).position === 'static') h.style.position = 'relative';
+      _cap = document.createElement('div');
+      _cap.id = 'baCaption';
+      _cap.style.cssText = 'position:absolute;left:12px;top:58px;z-index:40;pointer-events:none;'
+        + "font-family:'Outfit',sans-serif;color:#fff;text-shadow:0 1px 6px rgba(0,0,0,.75);";
+      _cap.innerHTML = '<div id="baCapTxt" style="font-size:13px;font-weight:800;letter-spacing:.6px;'
+        + 'text-transform:uppercase;"></div>'
+        + '<div style="margin-top:6px;width:190px;height:3px;border-radius:2px;background:rgba(255,255,255,.28);">'
+        + '<div id="baCapBar" style="height:100%;width:0;border-radius:2px;background:var(--gold,#FF8200);"></div></div>';
+      h.appendChild(_cap);
+      _bar = _cap.querySelector('#baCapBar');
+    }
+    _cap.style.display = '';
+    var t = _cap.querySelector('#baCapTxt');
+    if (t) t.textContent = txt || '';
+    if (_bar) _bar.style.width = Math.round(Math.max(0, Math.min(1, frac)) * 100) + '%';
+  }
+  function hideCaption(){ if (_cap) _cap.style.display = 'none'; }
+
+  // ---- run -----------------------------------------------------------------
+  BA.stop = function(){
+    if (_raf) cancelAnimationFrame(_raf);
+    _raf = 0; BA.running = false;
+    restore(); hideCaption(); syncBtn();
+  };
+
+  BA.toggle = function(){ BA.running ? BA.stop() : BA.play(); };
+
+  BA.play = function(){
+    var d = D3();
+    if (!d || !d.grps) { try { toast('Build the model first', 'warn'); } catch(e){} return; }
+    if (BA.running) BA.stop();
+    if (!capture()) return;
+
+    _gen  = window._buildGen || 0;
+    _cam0 = { th: d.th, ph: d.ph, di: d.di };
+    _dims0 = d.grps.dims ? d.grps.dims.visible : null;
+    if (d.grps.dims) d.grps.dims.visible = false;
+
+    _ghost = new THREE.MeshBasicMaterial({
+      color: CFG().ghostColor, transparent: true,
+      opacity: CFG().ghostOpacity, depthWrite: false
+    });
+    buildTemp();
+    _held.forEach(function(h){ h.m.visible = false; });
+
+    BA.running = true; syncBtn();
+    _t0 = performance.now();
+    var dur = total();
+
+    _raf = requestAnimationFrame(function tick(now){
+      if (!BA.running) return;
+      if ((window._buildGen || 0) !== _gen) { BA.stop(); return; }   // a rebuild wipes our references
+      var el = (now - _t0) / 1000;
+
+      // which stage, and how far through it
+      var acc = 0, cur = null, curP = 0, past = {};
+      var st = stages();
+      for (var i = 0; i < st.length; i++) {
+        var len = st[i].secs || 1;
+        if (el < acc + len) { cur = st[i]; curP = (el - acc) / len; break; }
+        past[st[i].key] = true; acc += len;
+      }
+      if (!cur) { BA.stop(); return; }
+
+      var layoutDone = past.layout || cur.key === 'layout';
+      var holesP = past.holes ? 1 : (cur.key === 'holes' ? curP : 0);
+      var concP  = past.concrete ? 1 : (cur.key === 'concrete' ? curP : 0);
+
+      // ghost everything once the layout goes down, then fill stage by stage
+      st.forEach(function(stage){
+        var arr = _order[stage.key] || [];
+        if (!arr.length) return;
+        var done = !!past[stage.key];
+        var frac = done ? 1 : (cur.key === stage.key ? curP : 0);
+        var n = Math.round(arr.length * frac);
+        for (var k = 0; k < arr.length; k++) {
+          var m = arr[k];
+          if (k < n) { m.visible = true; m.material = _held_mat(m); }
+          else if (layoutDone) { m.visible = true; m.material = _ghost; }
+          else { m.visible = false; }
+        }
+      });
+
+      var hs = tempOf('hole'), cs = tempOf('conc');
+      var hn = Math.round(hs.length * holesP);
+      hs.forEach(function(o,k){ o.visible = k < hn; });
+      var cn = Math.round(cs.length * concP);
+      cs.forEach(function(o,k){ o.visible = k < cn; });
+
+      // camera: slow orbit, easing in from a wider shot
+      if (CFG().orbit) d.th = _cam0.th + el * CFG().orbitSpeed;
+      var ease = Math.min(1, el / Math.max(0.001, dur * 0.7));
+      d.di = _cam0.di * (CFG().startWide + (1 - CFG().startWide) * (ease * ease * (3 - 2 * ease)));
+
+      caption(cur.label || '', el / dur);
+      _raf = requestAnimationFrame(tick);
+    });
+  };
+
+  // original material for a mesh, from what we held at capture
+  var _matMap = null;
+  function _held_mat(m){
+    if (!_matMap) { _matMap = new Map(); _held.forEach(function(h){ _matMap.set(h.m, h.mat); }); }
+    return _matMap.get(m) || m.material;
+  }
+  var _origRestore = restore;
+  restore = function(){ _matMap = null; _origRestore(); };
+
+  // ---- button --------------------------------------------------------------
+  function syncBtn(){
+    var b = document.getElementById('baPlayBtn');
+    if (b) b.innerHTML = BA.running ? '&#9632;' : '&#9654;';
+  }
+  BA.mountButton = function(){
+    var h = host(); if (!h || document.getElementById('baPlayBtn')) return;
+    if (getComputedStyle(h).position === 'static') h.style.position = 'relative';
+    var b = document.createElement('button');
+    b.id = 'baPlayBtn';
+    b.title = 'Play the build sequence';
+    b.onclick = function(ev){ ev.preventDefault(); ev.stopPropagation(); BA.toggle(); };
+    b.style.cssText = 'position:absolute;left:12px;top:12px;z-index:41;width:36px;height:36px;'
+      + 'border-radius:50%;border:1px solid rgba(255,255,255,.35);background:rgba(20,20,28,.72);'
+      + 'color:#fff;font-size:13px;line-height:1;cursor:pointer;backdrop-filter:blur(3px);';
+    b.innerHTML = '&#9654;';
+    h.appendChild(b);
+  };
+  try {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function(){ setTimeout(BA.mountButton, 1200); });
+    else setTimeout(BA.mountButton, 1200);
+    setInterval(BA.mountButton, 3000);   // the viewport is rebuilt on some paths
+  } catch(e){}
+})();
+
 window.SKIRT_VIEW = window.SKIRT_VIEW || { faceFt: 1.0 };
 
 // ── 3D SNAPSHOT FRAMING ─────────────────────────────────────────────────────
@@ -29716,7 +29979,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M235-1208';
+window.SAUCE_BUILD = 'M236-1208';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
