@@ -18467,12 +18467,56 @@ function applyVoiceQuote(parsed, overlay) {
                 if (sc.wall === 'back')  soffitZBack  = Math.max(soffitZBack,  sl/2 + ssw2 + oh);
             });
 
+            // ── SOFFIT vs LEAN-TO ────────────────────────────────────────
+            // The eave soffit is a wall-coloured panel lying flat across the
+            // overhang. Where a lean-to ties into that eave its roof passes
+            // right under this panel, and the sliver of it left showing
+            // between the two roof planes reads as a coloured stripe along
+            // the seam. There is no exposed soffit there on a real building,
+            // so the panel is cut back to the lean-to.
+            // Set window.SHED_SEAM.clipSoffit = false to draw it unbroken.
+            var _SF = window.SHED_SEAM || (window.SHED_SEAM = {});
+            if (_SF.clipSoffit === undefined) _SF.clipSoffit = true;
+            function _ltZSpan(c){
+                var wallLen = Q.l, sLen = c.l, pos = c.position || 'center', offFt = 0;
+                if (pos === 'custom')      offFt = Math.max(0, Math.min(c.offsetFt || 0, wallLen - sLen));
+                else if (sLen >= wallLen)  offFt = 0;
+                else if (pos === 'start')  offFt = 0;
+                else if (pos === 'end')    offFt = wallLen - sLen;
+                else                       offFt = (wallLen - sLen) / 2;
+                var zc = (offFt + sLen / 2 - wallLen / 2) * Sc, half = sLen * Sc / 2;
+                var ohEnd = (cfgTruss === 'Steel') ? 0 : oh;   // shed roof overhang along its length
+                return [zc - half - ohEnd, zc + half + ohEnd];
+            }
+            function _soffitSegs(wallId, z0, z1){
+                if (!_SF.clipSoffit) return [[z0, z1]];
+                var cuts = [];
+                (shedCfgs||[]).forEach(function(c){
+                    if (!c || c.type !== 'leanto' || c.wall !== wallId) return;
+                    if (c._isStepShed) return;              // step sheds set their own Z
+                    cuts.push(_ltZSpan(c));
+                });
+                if (!cuts.length) return [[z0, z1]];
+                cuts.sort(function(a,b){ return a[0]-b[0]; });
+                var segs = [], cur = z0;
+                cuts.forEach(function(k){
+                    if (k[1] <= cur) return;
+                    if (k[0] > cur) segs.push([cur, Math.min(k[0], z1)]);
+                    cur = Math.max(cur, k[1]);
+                });
+                if (cur < z1) segs.push([cur, z1]);
+                return segs.filter(function(g){ return g[1]-g[0] > 1e-4; });
+            }
             // Left eave soffit — extends through any gable extension on front/back
-            grps.roof.add(mkQ([-sw/2, sh, -soffitZFront, -sw/2-ohE, sh, -soffitZFront,
-                                -sw/2-ohE, sh, soffitZBack, -sw/2, sh, soffitZBack], mSoffitPanel));
+            _soffitSegs('left', -soffitZFront, soffitZBack).forEach(function(g){
+                grps.roof.add(mkQ([-sw/2, sh, g[0], -sw/2-ohE, sh, g[0],
+                                    -sw/2-ohE, sh, g[1], -sw/2, sh, g[1]], mSoffitPanel));
+            });
             // Right eave soffit
-            grps.roof.add(mkQ([sw/2+ohE, sh, -soffitZFront, sw/2, sh, -soffitZFront,
-                                sw/2, sh, soffitZBack, sw/2+ohE, sh, soffitZBack], mSoffitPanel));
+            _soffitSegs('right', -soffitZFront, soffitZBack).forEach(function(g){
+                grps.roof.add(mkQ([sw/2+ohE, sh, g[0], sw/2, sh, g[0],
+                                    sw/2, sh, g[1], sw/2+ohE, sh, g[1]], mSoffitPanel));
+            });
             // (Fascia boards handled by eave trim section below)
 
             // Gable soffits — only at ends that DON'T have an extension
@@ -19420,7 +19464,10 @@ function applyVoiceQuote(parsed, overlay) {
                 // same height, and two surfaces meeting edge to edge leave a hairline of
                 // wall showing between them. Run the roof a little way in under the main
                 // roof instead — the main slope is above it there, so it never shows.
-                var _rTuck = 0.02, _rLift = 0.004;
+                var _SEAM = window.SHED_SEAM || (window.SHED_SEAM = {});
+                if (_SEAM.tuck === undefined) _SEAM.tuck = 0.02;
+                if (_SEAM.lift === undefined) _SEAM.lift = 0.004;
+                var _rTuck = _SEAM.tuck, _rLift = _SEAM.lift;
                 if (wall === 'left') {
                     oX = -sw / 2 - sW - ohW; aX = -sw / 2; _ltFramingEave(oX, aX);
                     grps.shed.add(mkQ([oX, outerH - .01, sL / 2 + _sco + ohL, aX + _rTuck, attachH + _rLift, sL / 2 + _sco + ohL, aX + _rTuck, attachH + _rLift, -sL / 2 + _sco - ohL, oX, outerH - .01, -sL / 2 + _sco - ohL], mSh));
@@ -29421,7 +29468,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M228-1207';
+window.SAUCE_BUILD = 'M229-1208';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
