@@ -29706,7 +29706,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M232-1208';
+window.SAUCE_BUILD = 'M233-1208';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -57630,12 +57630,24 @@ async function generateChecklist() {
   var wDoors = window._walkDoors || [];
   var woodWDs  = wDoors.filter(function(d){
     var t = (d.type||'').toUpperCase();
+    // a fiberglass door is never wood, even when its type says PANEL
+    if (t.indexOf('FIBERGLASS') !== -1) return false;
     return t.indexOf('WOOD') !== -1 || t.indexOf('MAHOGANY') !== -1 ||
            t.indexOf('CEDAR') !== -1 || t.indexOf('PANEL') !== -1;
   });
   var fiberWDs = wDoors.filter(function(d){
     return (d.type||'').toUpperCase().indexOf('FIBERGLASS') !== -1;
   });
+  // Whether a walk door has glass is stated in its type, not in a property:
+  // these objects carry only id/type/wall/offset/framedOpening/doorColor, so the
+  // old "d.window !== false" test read undefined and passed for every door,
+  // which is why the checklist always said "with glass".
+  // FIBERGLASS has to come out first or "6 PANEL SMOOTH FIBERGLASS" matches GLASS.
+  function _wdHasGlass(d) {
+    var t = String((d && d.type) || '').toUpperCase().replace(/FIBERGLASS/g, '');
+    return /GLASS|LITE|FRENCH|FULL VIEW/.test(t);
+  }
+  window._wdHasGlass = _wdHasGlass;
   // Everything else (PLYCO ALUM FRAME, 9-LITE PLYCO, FRENCH ALUM, etc.) is aluminum-framed
   var alumWDs  = wDoors.filter(function(d){
     var t = (d.type||'').toUpperCase();
@@ -57835,6 +57847,14 @@ async function generateChecklist() {
             while (_fitSize > 4 && (fieldStr.length * _fitSize * 0.5) > _avail) _fitSize -= 0.25;
           }
         } catch(measErr) { _fitSize = 8; }
+        // The template writes its default appearance as "\057Helv 0 Tf 0 g" -
+        // an octal-escaped slash that pdf-lib does not decode, so it finds no Tf
+        // operator and setFontSize throws for EVERY field. The value then falls
+        // back to the auto size, which is what wraps. Write a clean DA first.
+        try {
+          var _PN = window.PDFLib.PDFName, _PS = window.PDFLib.PDFString;
+          field.acroField.dict.set(_PN.of('DA'), _PS.of('/Helv ' + _fitSize + ' Tf 0 g'));
+        } catch(daErr) { /* fall through to setFontSize */ }
         try {
           field.setFontSize(_fitSize);
           field.setText(fieldStr);
@@ -57896,6 +57916,20 @@ async function generateChecklist() {
     console.log('[Checklist] PDF document loaded successfully');
     
     var form     = pdfDoc.getForm();
+
+    // Every text field in this template carries Ff bit 13 (multiline). The boxes
+    // are 11pt tall, so a value that overruns the width wraps onto a second line
+    // that sits outside the box and vanishes on print - "Gloss Black" in the trim
+    // box, which is only 46pt wide against 102pt for roof and walls. Single-line
+    // fields do not wrap, so the fitted size below is what gets drawn.
+    try {
+      form.getFields().forEach(function(f) {
+        if (typeof f.disableMultiline === 'function') {
+          try { f.disableMultiline(); } catch(e) {}
+        }
+      });
+    } catch(e) { console.log('[Checklist] multiline clear skipped:', e.message); }
+
     var _ckFont = null;
     try { _ckFont = await pdfDoc.embedFont(PDFLib.StandardFonts.Helvetica); } catch(e) { _ckFont = null; }
     console.log('[Checklist] Form extracted, field count:', form.getFields().length);
@@ -58228,21 +58262,21 @@ async function generateChecklist() {
     var fiberWDColor = fiberWDs.length ? (fiberWDs[0].doorColor || fiberWDs[0].color || '') : '';
 
     if (woodWDCount > 0) {
-      var woodHasWin = woodWDs.some(function(d){ return d.window !== false && d.hasWindow !== false; });
+      var woodHasWin = woodWDs.some(_wdHasGlass);
       chk(form, 'wd_wood_with', woodHasWin);
       chk(form, 'wd_wood_wo',   !woodHasWin);
       txt(form, 'wd_wood_color', woodWDColor);
       txt(form, 'wd_wood_qty',   String(woodWDCount));
     }
     if (alumWDCount > 0) {
-      var alumHasWin = alumWDs.some(function(d){ return d.window !== false && d.hasWindow !== false; });
+      var alumHasWin = alumWDs.some(_wdHasGlass);
       chk(form, 'wd_alum_with', alumHasWin);
       chk(form, 'wd_alum_wo',   !alumHasWin);
       txt(form, 'wd_alum_color', alumWDColor);
       txt(form, 'wd_alum_qty',   String(alumWDCount));
     }
     if (fiberWDCount > 0) {
-      var fiberHasWin = fiberWDs.some(function(d){ return d.window !== false && d.hasWindow !== false; });
+      var fiberHasWin = fiberWDs.some(_wdHasGlass);
       chk(form, 'wd_fiber_with', fiberHasWin);
       chk(form, 'wd_fiber_wo',   !fiberHasWin);
       txt(form, 'wd_fiber_color', fiberWDColor);
@@ -58442,6 +58476,18 @@ async function generateChecklist() {
     // updateFieldAppearances() bakes typed values into each field's appearance
     // stream so they display in ALL PDF viewers while keeping fields interactive.
     try { form.updateFieldAppearances(_ckFont || undefined); } catch(e) { /* non-fatal */ }
+
+    // With NeedAppearances set, Acrobat, Preview and Chrome discard the
+    // appearance streams generated above and re-draw each field from its /DA.
+    // That is why a value can look right in the tool and come out wrapped or
+    // blank once printed or saved as a PDF. The appearances are correct now,
+    // so tell viewers to use them.
+    try {
+      var _afDict = pdfDoc.catalog.lookup(PDFLib.PDFName.of('AcroForm'));
+      if (_afDict && _afDict.set) {
+        _afDict.set(PDFLib.PDFName.of('NeedAppearances'), PDFLib.PDFBool.False);
+      }
+    } catch(e) { console.log('[Checklist] NeedAppearances not cleared:', e.message); }
     var filledBytes = await pdfDoc.save();
     var blob = new Blob([filledBytes], {type: 'application/pdf'});
     var url  = URL.createObjectURL(blob);
