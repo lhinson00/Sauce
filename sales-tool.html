@@ -3063,7 +3063,7 @@ window.EMAIL_COPY = window.EMAIL_COPY || {
 window.BUILD_GUIDE = window.BUILD_GUIDE || {
   autoPlay:      true,
   splitTrusses:  true,    // one step per truss, the way a crew sets them
-  blueprint:     true,
+  blueprint:     false,   // parts stay hidden until their step, no ghosted preview
   ghostColor:    0x4da3ff,
   ghostOpacity:  0.13,   // faint, so the parts already up read clearly
   holeColor:     0x4a3728,
@@ -3178,22 +3178,67 @@ window.BUILD_GUIDE = window.BUILD_GUIDE || {
     return runs;
   }
 
-  // The framing group carries three different things stacked by height: wall
-  // girts below the eave, the headers at it, and purlins and bracing above.
-  // Erected as one step the purlins went up before the trusses, and the girts
-  // went on before there was a roof.
+  // The framing group mixes several things. Sorting them by height alone was
+  // not enough: at eave height it holds the headers, a member across each gable
+  // end, AND the rat runs, which are spaced across the width and run the full
+  // length - those were the lines showing up all across the building.
+  //
+  // Headers sit on the two outside eave walls, at the top of the posts, for the
+  // trusses to bear on. The only other headers are over door openings, and
+  // those are picked up from the door list below.
+  function bboxOf(o){
+    o.geometry.computeBoundingBox();
+    return o.geometry.boundingBox.clone().applyMatrix4(o.matrixWorld);
+  }
   function framingSplit(){
     var all = meshesOf('framing');
     var Qd = window._Q || window.Q || {};
     var eaveY = (parseFloat(Qd.h) || 14) * 0.1;
+    var halfW = (parseFloat(Qd.w) || 40) / 2 * 0.1;
+    var halfL = (parseFloat(Qd.l) || 60) / 2 * 0.1;
     var girts = [], headers = [], upper = [];
     all.forEach(function(o){
-      var y = wpos(o).y;
-      if (y > eaveY + 0.06) upper.push(o);
-      else if (y >= eaveY - 0.06) headers.push(o);
-      else girts.push(o);
+      var p = wpos(o), y = p.y;
+      if (y > eaveY + 0.06) { upper.push(o); return; }
+      if (y < eaveY - 0.06) { girts.push(o); return; }
+      // at eave height - decide by where it sits and which way it runs
+      var bb = bboxOf(o);
+      var alongLength = (bb.max.z - bb.min.z) > (bb.max.x - bb.min.x);
+      var onEaveWall  = Math.abs(Math.abs(p.x) - halfW) < 0.10;
+      if (alongLength && onEaveWall) headers.push(o);        // the real headers
+      else if (!alongLength)         girts.push(o);          // gable end top member
+      else                           upper.push(o);          // rat runs and bracing
     });
+    headers = headers.concat(doorHeaders(girts, eaveY, halfW, halfL));
     return { girts:girts, headers:headers, upper:upper };
+  }
+
+  // A garage or walk door opening always carries a header. They sit below the
+  // eave, so they would otherwise be swept in with the girts. Matched off the
+  // door list by wall, height and the span of the opening.
+  function doorHeaders(pool, eaveY, halfW, halfL){
+    var found = [];
+    try {
+      var doors = (window._allDoors || []).filter(function(dr){ return dr && dr.h && dr.w; });
+      if (!doors.length) return found;
+      doors.forEach(function(dr){
+        var hy = (parseFloat(dr.h) || 0) * 0.1;
+        if (!hy) return;
+        var onX = (dr.wall === 'left' || dr.wall === 'right');
+        for (var i = pool.length - 1; i >= 0; i--) {
+          var o = pool[i], p = wpos(o);
+          if (p.y < hy - 0.04 || p.y > hy + 0.16) continue;
+          var bb = bboxOf(o);
+          var span = onX ? (bb.max.z - bb.min.z) : (bb.max.x - bb.min.x);
+          var onWall = onX ? (Math.abs(Math.abs(p.x) - halfW) < 0.12)
+                           : (Math.abs(Math.abs(p.z) - halfL) < 0.12);
+          if (!onWall) continue;
+          if (span < (parseFloat(dr.w) || 0) * 0.1 * 0.6) continue;
+          found.push(o); pool.splice(i, 1);
+        }
+      });
+    } catch(e) {}
+    return found;
   }
 
   // ---- step list -----------------------------------------------------------
@@ -3219,20 +3264,33 @@ window.BUILD_GUIDE = window.BUILD_GUIDE || {
              re:g.re || /post/i, secs:3.2 });
     });
 
-    step({ title:'Concrete poured', sub:'Footing pads set, posts set in concrete.',
-           meshes: meshesOf('slab'), conc:true, cam:{th:0.9,ph:0.34,di:1.3},
-           re:/sackcrete|footing pad|concrete/i, secs:3.0 });
+    step({ title:'Posts set in concrete', sub:'Footing pad under each post, then backfilled with concrete.',
+           meshes:[], conc:true, cam:{th:0.9,ph:0.34,di:1.3},
+           re:/sackcrete|footing pad/i, secs:3.0 });
 
     var _fr = framingSplit();
-    step({ title:'Headers set', sub:'Headers run post to post and carry the trusses.',
-           meshes:_fr.headers, cam:{th:0.9,ph:0.26,di:1.2}, drop:0.5,
-           re:/header|barjoist|bar joist|ledger/i, secs:3.2 });
+    // Steel trusses bear on the posts, so a steel job has no eave headers -
+    // only the headers over door openings, if there are any.
+    var _steel = /steel/i.test(String((window._Q || window.Q || {}).truss || ''));
+    var _hdr = _steel ? doorHeaders(_fr.girts, (parseFloat((window._Q||window.Q||{}).h)||14)*0.1,
+                                    (parseFloat((window._Q||window.Q||{}).w)||40)/2*0.1,
+                                    (parseFloat((window._Q||window.Q||{}).l)||60)/2*0.1)
+                      : _fr.headers;
+    if (_steel) _fr.upper = _fr.upper.concat(_fr.headers);
+    if (_hdr.length) {
+      step({ title: _steel ? 'Door headers' : 'Headers set',
+             sub: _steel ? 'Steel trusses bear on the posts; headers are only over the openings.'
+                         : 'Eave headers on top of the posts, plus a header over every door opening.',
+             meshes:_hdr, cam:{th:0.9,ph:0.26,di:1.2}, drop:0.5,
+             re: _steel ? /door header/i : /header|barjoist|bar joist|ledger/i, secs:3.2 });
+    }
 
     var runs = trussRuns();
     if (runs.length && cfg.splitTrusses) {
       runs.forEach(function(r, n){
         step({ title:'Truss ' + (n+1) + ' of ' + runs.length,
-               sub:'Lift, seat on the headers, plumb and brace.',
+               sub: _steel ? 'Lift, seat on the posts, plumb and brace.'
+                           : 'Lift, seat on the headers, plumb and brace.',
                meshes:r.meshes, cam:{th:0.75 + n*0.06, ph:0.24, di:1.18}, drop:1.25,
                re:/truss/i, reNot:/purlin|bracing|screw|plate|hanger/i, secs:2.0 });
       });
@@ -3254,9 +3312,9 @@ window.BUILD_GUIDE = window.BUILD_GUIDE || {
            meshes: meshesOf('roof'), cam:{th:1.0,ph:0.50,di:1.3}, drop:0.5, ghost:true,
            re:/roof metal|ridge|eave trim|closure/i, reNot:/screw|nail/i, secs:3.8 });
 
-    step({ title:'Wall girts and bracing', sub:'Girts on centre, corner bracing in.',
+    step({ title:'Wall girts', sub:'Girts run post to post on centre.',
            meshes: meshesOf('walls').concat(_fr.girts), cam:{th:1.2,ph:0.22,di:1.2}, drop:0.3,
-           re:/girt|bracing/i, reNot:/screw|nail|truss/i, secs:3.2 });
+           re:/girt/i, reNot:/screw|nail/i, secs:3.2 });
 
     step({ title:'Wall metal', sub:'Sheets set plumb off the corner and lapped.',
            meshes: meshesOf('wallPanels'), cam:{th:1.4,ph:0.20,di:1.25}, out:0.8, ghost:true,
@@ -3272,6 +3330,15 @@ window.BUILD_GUIDE = window.BUILD_GUIDE || {
     if (sm.length) step({ title:'Side sheds and interior', sub:'Lean-to framing, then its roof.',
            meshes:sm, cam:{th:1.6,ph:0.26,di:1.4}, drop:0.7,
            re:/shed|lean|loft/i, secs:3.4 });
+
+    // On an in-ground post building the floor goes in last, once the shell is
+    // up and the crew can work from the inside out.
+    var _slab = meshesOf('slab');
+    if (_slab.length) {
+      step({ title:'Concrete floor poured', sub:'Shell closed in first, then the floor, working from the inside out.',
+             meshes:_slab, cam:{th:0.9,ph:0.40,di:1.15},
+             re:/concrete/i, reNot:/sackcrete/i, secs:3.4 });
+    }
 
     step({ title:'Finished building', sub:'Walk the job, check trim and fasteners.',
            meshes:[], cam:{th:0.8,ph:0.28,di:1.0}, re:null, secs:4.0 });
@@ -30226,7 +30293,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M237-1208';
+window.SAUCE_BUILD = 'M239-1209';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
