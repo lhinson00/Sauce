@@ -3047,254 +3047,502 @@ window.EMAIL_COPY = window.EMAIL_COPY || {
 };
 
 /* ============================================================
-   BUILD SEQUENCE - the building assembles itself in the viewport.
-   Blueprint first, then each stage fills in to the real thing, on
-   the same site scene the customer already sees.
+   BUILD GUIDE - a step-by-step erection walkthrough in the viewport.
+   Member by member, with the camera moving to the work area and the
+   panel naming the parts, sizes and counts from THIS job's material
+   list. Auto-plays, or step through with Next / Back.
 
-   View only. It swaps materials and visibility and puts them back
-   exactly as they were; it reads the model that is already built and
-   never touches the configuration, the material list or pricing.
+   View only. It moves, hides and re-materials meshes that are already
+   in the scene and puts every one of them back exactly as found. It
+   reads the material list; it never writes to it, and nothing here
+   affects a quantity or a price.
 
-   Every stage, its wording and its length is editable below.
+   Everything below is editable: step order, wording, timing, how far
+   each part travels before it seats, and the camera angle per step.
    ============================================================ */
-window.BUILD_ANIM = window.BUILD_ANIM || {
-  orbit:        true,
-  orbitSpeed:   0.10,   // radians per second
-  startWide:    1.45,   // camera pulls in from this multiple of normal
-  ghostColor:   0x4da3ff,
-  ghostOpacity: 0.16,
-  holeColor:    0x4a3728,
-  concColor:    0xb9b9b4,
-  caption:      true,
-  stages: [
-    { key:'site',     label:'Site prepared',          secs:1.2, groups:[] },
-    { key:'layout',   label:'Building laid out',      secs:1.8, groups:[] },
-    { key:'holes',    label:'Post holes dug',         secs:1.8, groups:[] },
-    { key:'posts',    label:'Posts set',              secs:2.4, groups:['mainPosts','posts'] },
-    { key:'concrete', label:'Concrete poured',        secs:1.8, groups:['slab'] },
-    { key:'framing',  label:'Headers and framing',    secs:2.0, groups:['framing'] },
-    { key:'trusses',  label:'Trusses set',            secs:2.4, groups:['trusses'] },
-    { key:'roof',     label:'Purlins and roof metal', secs:2.4, groups:['roof'] },
-    { key:'walls',    label:'Girts and bracing',      secs:1.8, groups:['walls'] },
-    { key:'skin',     label:'Wall metal',             secs:2.2, groups:['wallPanels'] },
-    { key:'doors',    label:'Doors and windows',      secs:1.6, groups:['doors'] },
-    { key:'sheds',    label:'Side sheds and interior',secs:1.8, groups:['shed','loft','interior','redIron'] },
-    { key:'done',     label:'Finished building',      secs:2.6, groups:[] }
-  ]
+window.BUILD_GUIDE = window.BUILD_GUIDE || {
+  autoPlay:      true,
+  splitTrusses:  true,    // one step per truss, the way a crew sets them
+  blueprint:     true,
+  ghostColor:    0x4da3ff,
+  ghostOpacity:  0.13,   // faint, so the parts already up read clearly
+  holeColor:     0x4a3728,
+  concColor:     0xb9b9b4,
+  hiliteColor:   0xffb020,  // the part going in right now
+  stepSecs:      3.2,       // default hold per step on auto-play
+  settleSecs:    1.1,       // how long a member takes to travel in
+  camEase:       0.06,      // 0-1, how quickly the camera swings to a step
+  holdHilite:    true,      // the parts from this step stay marked while it is on screen
+  holdHiliteMax: 60,        // ...but only for a step small enough that marking it helps
+  fitZoom:       1.25       // framing distance as a multiple of the building's size
 };
 
 (function(){
-  var BA = {};
-  window.BuildAnim = BA;
-  BA.running = false;
+  var G = {}; window.BuildGuide = G;
+  G.running = false; G.paused = false; G.i = 0; G.steps = [];
 
-  var _held = [];      // {m, mat, vis} - put back exactly as found
-  var _order = [];     // stage key -> meshes, pre-sorted for the sweep
-  var _temp = null;    // holes and concrete collars, removed on stop
-  var _ghost = null;
-  var _raf = 0, _t0 = 0, _gen = -1;
-  var _cam0 = null, _dims0 = null;
-  var _cap = null, _bar = null;
+  var _held = [];      // {m, mat, vis, pos}
+  var _matMap = null, _posMap = null;
+  var _temp = null, _ghost = null, _hi = null;
+  var _raf = 0, _gen = -1, _stepT0 = 0;
+  var _cam0 = null, _dims0 = null, _camTgt = null, _fitDi = 0;
+  var _grpVis = null, _cull0 = null;
+  var _panel = null;
+  var _mat = [];       // this job's material lines
 
   function D3(){ return window._3d; }
-  function CFG(){ return window.BUILD_ANIM; }
-  function stages(){ return (CFG().stages || []); }
-  function total(){ return stages().reduce(function(n,s){ return n + (s.secs||1); }, 0); }
-
+  function C(){ return window.BUILD_GUIDE; }
   function host(){ return document.getElementById('qgRV'); }
+  function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
 
-  // ---- capture -------------------------------------------------------------
-  function capture(){
-    var d = D3(); if (!d || !d.grps) return false;
-    _held = []; _order = {};
-    var T = THREE, seen = [];
-    stages().forEach(function(st){
-      var arr = [];
-      (st.groups||[]).forEach(function(k){
-        var g = d.grps[k]; if (!g) return;
-        g.traverse(function(o){
-          if ((o.isMesh || o.isLine) && seen.indexOf(o) < 0) { seen.push(o); arr.push(o); }
-        });
-      });
-      // sweep along the length of the building so a stage reads as a build,
-      // not as everything blinking on at once
-      var p = new T.Vector3();
-      arr.forEach(function(o){ o.getWorldPosition(p); o.__baSort = p.z * 1000 + p.x; });
-      arr.sort(function(a,b){ return a.__baSort - b.__baSort; });
-      _order[st.key] = arr;
-    });
-    seen.forEach(function(o){ _held.push({ m:o, mat:o.material, vis:o.visible }); });
-    return _held.length > 0;
+  // ---- material lines for the panel ---------------------------------------
+  function loadMat(){
+    _mat = [];
+    try {
+      var c = window.SauceMaterials.calculate();
+      _mat = (c && (c.items || c)) || [];
+      if (!Array.isArray(_mat)) _mat = [];
+    } catch(e) { _mat = []; }
+  }
+  function lines(re, limit, not){
+    if (!re) return [];
+    return _mat.filter(function(i){
+                 var t = String(i.description||'');
+                 return re.test(t) && !(not && not.test(t));
+               })
+               .slice(0, limit || 4)
+               .map(function(i){ return { sku:i.sku||'', qty:i.quantity||'', desc:i.description||'' }; });
   }
 
+  // ---- partition helpers ---------------------------------------------------
+  function meshesOf(key){
+    var d = D3(), out = [];
+    var g = d && d.grps && d.grps[key];
+    if (g) g.traverse(function(o){ if (o.isMesh || o.isLine) out.push(o); });
+    return out;
+  }
+  function wpos(o){ var p = new THREE.Vector3(); o.getWorldPosition(p); return p; }
+  function sortBy(arr, f){ return arr.slice().sort(function(a,b){ return f(a) - f(b); }); }
+
+  // Split the posts the way a crew sets them: corners, then each eave run,
+  // then the gable ends.
+  function postGroups(){
+    var all = meshesOf('mainPosts').concat(meshesOf('posts'));
+    if (!all.length) return [];
+    var P = all.map(function(o){ var p = wpos(o); return { o:o, x:p.x, z:p.z }; });
+    var xs = P.map(function(r){ return r.x; }), zs = P.map(function(r){ return r.z; });
+    var xMin = Math.min.apply(null,xs), xMax = Math.max.apply(null,xs);
+    var zMin = Math.min.apply(null,zs), zMax = Math.max.apply(null,zs);
+    var e = 0.05;
+    function near(v,t){ return Math.abs(v-t) < e; }
+    var corner = [], left = [], right = [], front = [], back = [];
+    P.forEach(function(r){
+      var onX = near(r.x,xMin) || near(r.x,xMax);
+      var onZ = near(r.z,zMin) || near(r.z,zMax);
+      if (onX && onZ) corner.push(r);
+      else if (near(r.x,xMin)) left.push(r);
+      else if (near(r.x,xMax)) right.push(r);
+      else if (near(r.z,zMin)) front.push(r);
+      else if (near(r.z,zMax)) back.push(r);
+      else left.push(r);
+    });
+    function pack(rows, byZ){ return sortBy(rows.map(function(r){return r.o;}), function(o){ var p=wpos(o); return byZ ? p.z : p.x; }); }
+    var out = [];
+    var reEave = /eave post|corner post/i, reGable = /gable post/i;
+    if (corner.length) out.push({ name:'Corner posts', meshes: pack(corner,true), cam:{th:0.85,ph:0.26,di:1.25}, re:reEave });
+    if (left.length)   out.push({ name:'Eave posts — left wall',  meshes: pack(left,true),  cam:{th:-1.45,ph:0.22,di:1.15}, re:reEave });
+    if (right.length)  out.push({ name:'Eave posts — right wall', meshes: pack(right,true), cam:{th:1.45,ph:0.22,di:1.15}, re:reEave });
+    if (front.length)  out.push({ name:'Gable posts — front',     meshes: pack(front,false),cam:{th:0.05,ph:0.20,di:1.10}, re:reGable });
+    if (back.length)   out.push({ name:'Gable posts — back',      meshes: pack(back,false), cam:{th:3.10,ph:0.20,di:1.10}, re:reGable });
+    return out;
+  }
+
+  // Trusses come in as whole frames. Group every mesh by its position along
+  // the building so one step is one truss, the way they go up.
+  function trussRuns(){
+    var all = meshesOf('trusses');
+    if (!all.length) return [];
+    var bins = {};
+    all.forEach(function(o){
+      var z = wpos(o).z;
+      var k = Math.round(z * 40) / 40;           // tolerance of about 3 inches
+      (bins[k] = bins[k] || []).push(o);
+    });
+    var keys = Object.keys(bins).map(parseFloat).sort(function(a,b){ return a-b; });
+    // merge bins that sit within half a foot of each other - one truss is one step
+    var runs = [], cur = null;
+    keys.forEach(function(k){
+      if (cur && Math.abs(k - cur.z) < 0.05) { cur.meshes = cur.meshes.concat(bins[k]); cur.z = k; }
+      else { cur = { z:k, meshes: bins[k].slice() }; runs.push(cur); }
+    });
+    return runs;
+  }
+
+  // The framing group carries three different things stacked by height: wall
+  // girts below the eave, the headers at it, and purlins and bracing above.
+  // Erected as one step the purlins went up before the trusses, and the girts
+  // went on before there was a roof.
+  function framingSplit(){
+    var all = meshesOf('framing');
+    var Qd = window._Q || window.Q || {};
+    var eaveY = (parseFloat(Qd.h) || 14) * 0.1;
+    var girts = [], headers = [], upper = [];
+    all.forEach(function(o){
+      var y = wpos(o).y;
+      if (y > eaveY + 0.06) upper.push(o);
+      else if (y >= eaveY - 0.06) headers.push(o);
+      else girts.push(o);
+    });
+    return { girts:girts, headers:headers, upper:upper };
+  }
+
+  // ---- step list -----------------------------------------------------------
+  function buildSteps(){
+    var S = [], cfg = C();
+    function step(o){ S.push(o); }
+
+    step({ title:'Site prepared', sub:'Level pad, building squared and laid out.',
+           meshes:[], cam:{th:0.8,ph:0.30,di:1.7}, re:null, secs:2.4 });
+
+    if (cfg.blueprint) {
+      step({ title:'Layout', sub:'Footprint and post centres marked on the ground.',
+             meshes:[], blueprint:true, cam:{th:0.8,ph:0.34,di:1.5}, re:null, secs:2.6 });
+    }
+
+    step({ title:'Post holes dug', sub:'One per post, to the depth on the plan.',
+           meshes:[], holes:true, cam:{th:0.9,ph:0.30,di:1.35},
+           re:/footing pad|sackcrete/i, secs:3.0 });
+
+    postGroups().forEach(function(g){
+      step({ title:g.name, sub:'Plumb each post and brace it before moving on.',
+             meshes:g.meshes, cam:g.cam, drop:0.9,
+             re:g.re || /post/i, secs:3.2 });
+    });
+
+    step({ title:'Concrete poured', sub:'Footing pads set, posts set in concrete.',
+           meshes: meshesOf('slab'), conc:true, cam:{th:0.9,ph:0.34,di:1.3},
+           re:/sackcrete|footing pad|concrete/i, secs:3.0 });
+
+    var _fr = framingSplit();
+    step({ title:'Headers set', sub:'Headers run post to post and carry the trusses.',
+           meshes:_fr.headers, cam:{th:0.9,ph:0.26,di:1.2}, drop:0.5,
+           re:/header|barjoist|bar joist|ledger/i, secs:3.2 });
+
+    var runs = trussRuns();
+    if (runs.length && cfg.splitTrusses) {
+      runs.forEach(function(r, n){
+        step({ title:'Truss ' + (n+1) + ' of ' + runs.length,
+               sub:'Lift, seat on the headers, plumb and brace.',
+               meshes:r.meshes, cam:{th:0.75 + n*0.06, ph:0.24, di:1.18}, drop:1.25,
+               re:/truss/i, reNot:/purlin|bracing|screw|plate|hanger/i, secs:2.0 });
+      });
+    } else if (runs.length) {
+      step({ title:'Trusses set', sub:'Gable ends first, then the run.',
+             meshes: meshesOf('trusses'), cam:{th:0.8,ph:0.26,di:1.25}, drop:1.25,
+             re:/truss/i, reNot:/purlin|bracing|screw|plate|hanger/i, secs:4.0 });
+    }
+
+    if (_fr.upper.length) {
+      step({ title:'Roof purlins and bracing',
+             sub:'Purlins laid on centre over the top chords, trusses braced off.',
+             meshes:_fr.upper, cam:{th:0.95,ph:0.50,di:1.25}, drop:0.35,
+             re:/purlin|bracing|fly rafter/i, reNot:/screw|nail/i, secs:3.4 });
+    }
+
+    step({ title:'Roof metal',
+           sub:'Sheets run eave to ridge, lapped and screwed off.',
+           meshes: meshesOf('roof'), cam:{th:1.0,ph:0.50,di:1.3}, drop:0.5, ghost:true,
+           re:/roof metal|ridge|eave trim|closure/i, reNot:/screw|nail/i, secs:3.8 });
+
+    step({ title:'Wall girts and bracing', sub:'Girts on centre, corner bracing in.',
+           meshes: meshesOf('walls').concat(_fr.girts), cam:{th:1.2,ph:0.22,di:1.2}, drop:0.3,
+           re:/girt|bracing/i, reNot:/screw|nail|truss/i, secs:3.2 });
+
+    step({ title:'Wall metal', sub:'Sheets set plumb off the corner and lapped.',
+           meshes: meshesOf('wallPanels'), cam:{th:1.4,ph:0.20,di:1.25}, out:0.8, ghost:true,
+           re:/side metal|wall metal|wainscot|outside corner|j-?channel/i,
+           reNot:/screw|bracket|bracing|nail/i, secs:3.6 });
+
+    var dm = meshesOf('doors');
+    if (dm.length) step({ title:'Doors and windows', sub:'Openings framed, units hung and trimmed.',
+           meshes:dm, cam:{th:0.2,ph:0.18,di:1.2}, out:0.6,
+           re:/door|window/i, secs:3.2 });
+
+    var sm = meshesOf('shed').concat(meshesOf('loft'), meshesOf('interior'), meshesOf('redIron'));
+    if (sm.length) step({ title:'Side sheds and interior', sub:'Lean-to framing, then its roof.',
+           meshes:sm, cam:{th:1.6,ph:0.26,di:1.4}, drop:0.7,
+           re:/shed|lean|loft/i, secs:3.4 });
+
+    step({ title:'Finished building', sub:'Walk the job, check trim and fasteners.',
+           meshes:[], cam:{th:0.8,ph:0.28,di:1.0}, re:null, secs:4.0 });
+
+    // every mesh a step owns, so the ones not yet placed can sit as blueprint
+    var claimed = [], ghostable = new Set();
+    S.forEach(function(st){
+      (st.meshes||[]).forEach(function(m){
+        if (claimed.indexOf(m) < 0) claimed.push(m);
+        if (st.ghost) ghostable.add(m);
+      });
+    });
+    S.__all = claimed;
+    S.__ghostable = ghostable;
+    return S;
+  }
+
+  // ---- capture and restore -------------------------------------------------
+  function capture(all){
+    _held = [];
+    all.forEach(function(m){ _held.push({ m:m, mat:m.material, vis:m.visible, pos:m.position.clone() }); });
+    _matMap = new Map(); _posMap = new Map();
+    _held.forEach(function(h){ _matMap.set(h.m, h.mat); _posMap.set(h.m, h.pos); });
+    return _held.length > 0;
+  }
   function restore(){
-    _held.forEach(function(h){ h.m.material = h.mat; h.m.visible = h.vis; });
-    _held = []; _order = {};
+    _held.forEach(function(h){ h.m.material = h.mat; h.m.visible = h.vis; h.m.position.copy(h.pos); });
+    _held = []; _matMap = null; _posMap = null;
     var d = D3();
     if (_temp && d) { try { d.scene.remove(_temp); } catch(e){} }
     _temp = null;
     if (_ghost) { try { _ghost.dispose(); } catch(e){} _ghost = null; }
+    if (_hi)    { try { _hi.dispose(); } catch(e){} _hi = null; }
+    if (d && d.grps && _grpVis) {
+      Object.keys(_grpVis).forEach(function(k){ if (d.grps[k]) d.grps[k].visible = _grpVis[k]; });
+    }
+    _grpVis = null;
+    if (_cull0) { window._postSideCull = _cull0; _cull0 = null; }
     if (d && d.grps && d.grps.dims && _dims0 !== null) d.grps.dims.visible = _dims0;
     _dims0 = null;
     if (d && _cam0) { d.th = _cam0.th; d.ph = _cam0.ph; d.di = _cam0.di; try { d.setC(); } catch(e){} }
-    _cam0 = null;
+    _cam0 = null; _camTgt = null; _fitDi = 0;
   }
 
-  // ---- holes and concrete, built from where the posts actually stand -------
+  // ---- holes and concrete --------------------------------------------------
   function buildTemp(){
-    var d = D3(), T = THREE;
-    var g = new T.Group();
-    var holeMat = new T.MeshBasicMaterial({ color: CFG().holeColor });
-    var concMat = new T.MeshBasicMaterial({ color: CFG().concColor });
-    var p = new T.Vector3(), spots = [];
+    var d = D3(), T = THREE, g = new T.Group();
+    var hm = new T.MeshBasicMaterial({ color:C().holeColor });
+    var cm = new T.MeshBasicMaterial({ color:C().concColor });
+    var hg = new T.CylinderGeometry(0.075,0.075,0.50,10);
+    var cg = new T.CylinderGeometry(0.115,0.115,0.14,12);
+    var seen = [];
     ['mainPosts','posts'].forEach(function(k){
       var src = d.grps[k]; if (!src) return;
       src.children.forEach(function(o){
-        o.getWorldPosition(p);
-        spots.push({ x:p.x, z:p.z });
+        var p = wpos(o), key = p.x.toFixed(2)+','+p.z.toFixed(2);
+        if (seen.indexOf(key) >= 0) return; seen.push(key);
+        var h = new T.Mesh(hg,hm); h.position.set(p.x,-0.25,p.z); h.visible=false; h.__bg='hole'; g.add(h);
+        var c = new T.Mesh(cg,cm); c.position.set(p.x,-0.07,p.z); c.visible=false; c.__bg='conc'; g.add(c);
       });
     });
-    var hg = new T.CylinderGeometry(0.075, 0.075, 0.50, 10);
-    var cg = new T.CylinderGeometry(0.115, 0.115, 0.14, 12);
-    spots.forEach(function(sp){
-      var h = new T.Mesh(hg, holeMat); h.position.set(sp.x, -0.25, sp.z); h.visible = false; h.__ba='hole'; g.add(h);
-      var c = new T.Mesh(cg, concMat); c.position.set(sp.x, -0.07, sp.z); c.visible = false; c.__ba='conc'; g.add(c);
+    d.scene.add(g); _temp = g;
+  }
+  function tempOf(kind){ return _temp ? _temp.children.filter(function(o){ return o.__bg===kind; }) : []; }
+
+  // ---- drawing a step ------------------------------------------------------
+  function ease(t){ return t<0?0:t>1?1:(t*t*(3-2*t)); }
+
+  function applyStep(idx, p){
+    var d = D3(), steps = G.steps;
+    var blueprintOn = false;
+    for (var i = 0; i <= idx && i < steps.length; i++) if (steps[i].blueprint) blueprintOn = true;
+
+    // everything that belongs to a later step
+    var placed = [];
+    for (var i = 0; i <= idx; i++) (steps[i].meshes||[]).forEach(function(m){ placed.push(m); });
+
+    var ghostable = steps.__ghostable;
+    _held.forEach(function(h){
+      if (placed.indexOf(h.m) < 0) {
+        var mayGhost = blueprintOn && ghostable && ghostable.has(h.m);
+        h.m.visible = mayGhost;
+        if (mayGhost) h.m.material = _ghost;
+        h.m.position.copy(h.pos);
+      }
     });
-    d.scene.add(g);
-    _temp = g;
-  }
 
-  function tempOf(kind){
-    if (!_temp) return [];
-    return _temp.children.filter(function(o){ return o.__ba === kind; });
-  }
-
-  // ---- caption -------------------------------------------------------------
-  function caption(txt, frac){
-    if (!CFG().caption) return;
-    if (!_cap) {
-      var h = host(); if (!h) return;
-      if (getComputedStyle(h).position === 'static') h.style.position = 'relative';
-      _cap = document.createElement('div');
-      _cap.id = 'baCaption';
-      _cap.style.cssText = 'position:absolute;left:12px;top:58px;z-index:40;pointer-events:none;'
-        + "font-family:'Outfit',sans-serif;color:#fff;text-shadow:0 1px 6px rgba(0,0,0,.75);";
-      _cap.innerHTML = '<div id="baCapTxt" style="font-size:13px;font-weight:800;letter-spacing:.6px;'
-        + 'text-transform:uppercase;"></div>'
-        + '<div style="margin-top:6px;width:190px;height:3px;border-radius:2px;background:rgba(255,255,255,.28);">'
-        + '<div id="baCapBar" style="height:100%;width:0;border-radius:2px;background:var(--gold,#FF8200);"></div></div>';
-      h.appendChild(_cap);
-      _bar = _cap.querySelector('#baCapBar');
+    for (var i = 0; i < idx; i++) {
+      (steps[i].meshes||[]).forEach(function(m){
+        m.visible = true; m.material = _matMap.get(m) || m.material; m.position.copy(_posOf(m));
+      });
     }
-    _cap.style.display = '';
-    var t = _cap.querySelector('#baCapTxt');
-    if (t) t.textContent = txt || '';
-    if (_bar) _bar.style.width = Math.round(Math.max(0, Math.min(1, frac)) * 100) + '%';
+
+    var st = steps[idx], arr = st.meshes || [];
+    if (arr.length) {
+      // Marking every piece works when a step sets a handful of members. On a
+      // step that hangs 700 girts it turns the whole building one colour, so
+      // those revert to their real material as they land.
+      var holdOn = C().holdHilite && arr.length <= (C().holdHiliteMax || 60);
+      var span = Math.max(0.0001, 1 - 1/Math.max(2,arr.length));
+      arr.forEach(function(m, k){
+        var start = (k / arr.length) * span;
+        var t = ease((p - start) / Math.max(0.0001, (1 - span)));
+        var home = _posOf(m);
+        if (t <= 0) { m.visible = false; return; }
+        m.visible = true;
+        m.material = (t < 1 || holdOn) ? _hi : (_matMap.get(m) || m.material);
+        var dy = (st.drop || 0) * (1 - t);
+        var ox = 0, oz = 0;
+        if (st.out) { var w = wpos(m); var L = Math.hypot(w.x,w.z) || 1; ox = (w.x/L)*st.out*(1-t); oz = (w.z/L)*st.out*(1-t); }
+        m.position.set(home.x + ox, home.y + dy, home.z + oz);
+      });
+    }
+
+    var hs = tempOf('hole'), cs = tempOf('conc');
+    var holesOn = false, concOn = false;
+    for (var i = 0; i <= idx; i++) { if (steps[i].holes) holesOn = true; if (steps[i].conc) concOn = true; }
+    var hp = steps[idx].holes ? p : (holesOn ? 1 : 0);
+    var cp = steps[idx].conc  ? p : (concOn  ? 1 : 0);
+    hs.forEach(function(o,k){ o.visible = holesOn && k < Math.round(hs.length*hp); });
+    cs.forEach(function(o,k){ o.visible = concOn  && k < Math.round(cs.length*cp); });
   }
-  function hideCaption(){ if (_cap) _cap.style.display = 'none'; }
+  function _posOf(m){ return (_posMap && _posMap.get(m)) || m.position; }
+
+  // ---- panel ---------------------------------------------------------------
+  function mountPanel(){
+    var h = host(); if (!h) return;
+    if (getComputedStyle(h).position === 'static') h.style.position = 'relative';
+    if (_panel) { _panel.style.display=''; return; }
+    _panel = document.createElement('div');
+    _panel.id = 'bgPanel';
+    _panel.style.cssText = 'position:absolute;left:12px;top:12px;z-index:45;width:268px;'
+      + "font-family:'Outfit',sans-serif;background:rgba(16,16,22,.88);backdrop-filter:blur(4px);"
+      + 'border:1px solid rgba(255,255,255,.16);border-radius:10px;padding:11px 12px;color:#e9ecf1;'
+      + 'box-shadow:0 10px 32px rgba(0,0,0,.45);';
+    _panel.innerHTML =
+        '<div style="display:flex;align-items:center;gap:8px;">'
+      +   '<div id="bgCount" style="font-size:9.5px;font-weight:800;letter-spacing:1px;color:var(--gold,#FF8200);text-transform:uppercase;"></div>'
+      +   '<button id="bgClose" style="margin-left:auto;background:transparent;border:1px solid rgba(255,255,255,.2);color:#ccc;border-radius:6px;width:22px;height:22px;cursor:pointer;line-height:1;font-size:12px;">&#10005;</button>'
+      + '</div>'
+      + '<div id="bgTitle" style="font-size:14px;font-weight:800;margin-top:5px;line-height:1.25;"></div>'
+      + '<div id="bgSub" style="font-size:11px;color:#a6adb8;margin-top:3px;line-height:1.45;"></div>'
+      + '<div id="bgMat" style="margin-top:9px;"></div>'
+      + '<div style="height:3px;border-radius:2px;background:rgba(255,255,255,.16);margin-top:10px;">'
+      +   '<div id="bgBar" style="height:100%;width:0;border-radius:2px;background:var(--gold,#FF8200);"></div></div>'
+      + '<div style="display:flex;gap:6px;margin-top:9px;">'
+      +   '<button id="bgPrev" style="flex:1;padding:6px 0;border-radius:7px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.06);color:#e9ecf1;font-size:11px;font-weight:700;cursor:pointer;">Back</button>'
+      +   '<button id="bgPlay" style="flex:1;padding:6px 0;border-radius:7px;border:none;background:var(--gold,#FF8200);color:#1a1a1a;font-size:11px;font-weight:800;cursor:pointer;">Pause</button>'
+      +   '<button id="bgNext" style="flex:1;padding:6px 0;border-radius:7px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.06);color:#e9ecf1;font-size:11px;font-weight:700;cursor:pointer;">Next</button>'
+      + '</div>';
+    h.appendChild(_panel);
+    _panel.querySelector('#bgClose').onclick = function(){ G.stop(); };
+    _panel.querySelector('#bgPrev').onclick  = function(){ G.go(G.i - 1); };
+    _panel.querySelector('#bgNext').onclick  = function(){ G.go(G.i + 1); };
+    _panel.querySelector('#bgPlay').onclick  = function(){ G.paused = !G.paused; _stepT0 = performance.now(); paintPanel(); };
+  }
+  function paintPanel(){
+    if (!_panel) return;
+    var st = G.steps[G.i] || {};
+    _panel.querySelector('#bgCount').textContent = 'Step ' + (G.i+1) + ' of ' + G.steps.length;
+    _panel.querySelector('#bgTitle').textContent = st.title || '';
+    _panel.querySelector('#bgSub').textContent   = st.sub || '';
+    _panel.querySelector('#bgPlay').textContent  = G.paused ? 'Play' : 'Pause';
+    var L = st.__lines || [];
+    _panel.querySelector('#bgMat').innerHTML = L.length
+      ? L.map(function(r){
+          return '<div style="display:flex;gap:7px;font-size:10.5px;line-height:1.5;color:#cdd3dc;">'
+               + '<span style="min-width:30px;text-align:right;font-weight:800;color:var(--gold,#FF8200);">' + esc(r.qty) + '</span>'
+               + '<span style="flex:1;">' + esc(r.desc) + (r.sku ? ' <span style="opacity:.5;">' + esc(r.sku) + '</span>' : '') + '</span></div>';
+        }).join('')
+      : '';
+  }
 
   // ---- run -----------------------------------------------------------------
-  BA.stop = function(){
-    if (_raf) cancelAnimationFrame(_raf);
-    _raf = 0; BA.running = false;
-    restore(); hideCaption(); syncBtn();
+  G.go = function(n){
+    if (!G.running) return;
+    G.i = Math.max(0, Math.min(G.steps.length - 1, n));
+    _stepT0 = performance.now();
+    paintPanel();
   };
+  G.stop = function(){
+    if (_raf) cancelAnimationFrame(_raf);
+    _raf = 0; G.running = false;
+    restore();
+    if (_panel) _panel.style.display = 'none';
+    syncBtn();
+  };
+  G.toggle = function(){ G.running ? G.stop() : G.play(); };
 
-  BA.toggle = function(){ BA.running ? BA.stop() : BA.play(); };
-
-  BA.play = function(){
+  G.play = function(){
     var d = D3();
-    if (!d || !d.grps) { try { toast('Build the model first', 'warn'); } catch(e){} return; }
-    if (BA.running) BA.stop();
-    if (!capture()) return;
+    if (!d || !d.grps) { try { toast('Build the model first','warn'); } catch(e){} return; }
+    if (G.running) G.stop();
+    loadMat();
+    G.steps = buildSteps();
+    G.steps.forEach(function(st){ st.__lines = lines(st.re, 4, st.reNot); });
+    if (!capture(G.steps.__all || [])) return;
 
     _gen  = window._buildGen || 0;
-    _cam0 = { th: d.th, ph: d.ph, di: d.di };
+    _cam0 = { th:d.th, ph:d.ph, di:d.di };
+    try {
+      var _bb = new THREE.Box3();
+      _held.forEach(function(h){ try { _bb.expandByObject(h.m); } catch(e){} });
+      var _sz = _bb.getSize(new THREE.Vector3());
+      var _r  = Math.max(_sz.x, _sz.z, _sz.y);
+      if (isFinite(_r) && _r > 0.2) _fitDi = _r * C().fitZoom;
+    } catch(e) {}
+    if (!_fitDi) _fitDi = d.di;
+    _camTgt = { th:d.th, ph:d.ph, di:d.di };
     _dims0 = d.grps.dims ? d.grps.dims.visible : null;
     if (d.grps.dims) d.grps.dims.visible = false;
 
-    _ghost = new THREE.MeshBasicMaterial({
-      color: CFG().ghostColor, transparent: true,
-      opacity: CFG().ghostOpacity, depthWrite: false
+    _grpVis = {};
+    Object.keys(d.grps).forEach(function(k){
+      _grpVis[k] = d.grps[k].visible;
+      if (k !== 'dims') d.grps[k].visible = true;
     });
+    if (typeof window._postSideCull === 'function') { _cull0 = window._postSideCull; window._postSideCull = function(){}; }
+
+    _ghost = new THREE.MeshBasicMaterial({ color:C().ghostColor, transparent:true, opacity:C().ghostOpacity, depthWrite:false });
+    _hi    = new THREE.MeshBasicMaterial({ color:C().hiliteColor });
     buildTemp();
     _held.forEach(function(h){ h.m.visible = false; });
 
-    BA.running = true; syncBtn();
-    _t0 = performance.now();
-    var dur = total();
+    G.running = true; G.paused = !C().autoPlay; G.i = 0;
+    mountPanel(); paintPanel(); syncBtn();
+    _stepT0 = performance.now();
 
     _raf = requestAnimationFrame(function tick(now){
-      if (!BA.running) return;
-      if ((window._buildGen || 0) !== _gen) { BA.stop(); return; }   // a rebuild wipes our references
-      var el = (now - _t0) / 1000;
+      if (!G.running) return;
+      if ((window._buildGen || 0) !== _gen) { G.stop(); return; }
+      var st = G.steps[G.i] || {};
+      var hold = (st.secs || C().stepSecs);
+      var el = (now - _stepT0) / 1000;
+      var settle = Math.min(C().settleSecs, hold * 0.8);
+      var p = Math.min(1, el / Math.max(0.001, settle));
 
-      // which stage, and how far through it
-      var acc = 0, cur = null, curP = 0, past = {};
-      var st = stages();
-      for (var i = 0; i < st.length; i++) {
-        var len = st[i].secs || 1;
-        if (el < acc + len) { cur = st[i]; curP = (el - acc) / len; break; }
-        past[st[i].key] = true; acc += len;
+      applyStep(G.i, p);
+
+      // camera eases toward this step's angle
+      var want = st.cam || { th:0.8, ph:0.28, di:1.2 };
+      var baseDi = _fitDi || _cam0.di;
+      _camTgt.th = want.th; _camTgt.ph = want.ph; _camTgt.di = baseDi * (want.di || 1.2);
+      var k = C().camEase;
+      d.th += (_camTgt.th - d.th) * k;
+      d.ph += (_camTgt.ph - d.ph) * k;
+      d.di += (_camTgt.di - d.di) * k;
+
+      var bar = _panel && _panel.querySelector('#bgBar');
+      if (bar) bar.style.width = Math.round(Math.min(1, el/hold) * 100) + '%';
+
+      if (!G.paused && el >= hold) {
+        if (G.i >= G.steps.length - 1) { G.paused = true; paintPanel(); }
+        else G.go(G.i + 1);
       }
-      if (!cur) { BA.stop(); return; }
-
-      var layoutDone = past.layout || cur.key === 'layout';
-      var holesP = past.holes ? 1 : (cur.key === 'holes' ? curP : 0);
-      var concP  = past.concrete ? 1 : (cur.key === 'concrete' ? curP : 0);
-
-      // ghost everything once the layout goes down, then fill stage by stage
-      st.forEach(function(stage){
-        var arr = _order[stage.key] || [];
-        if (!arr.length) return;
-        var done = !!past[stage.key];
-        var frac = done ? 1 : (cur.key === stage.key ? curP : 0);
-        var n = Math.round(arr.length * frac);
-        for (var k = 0; k < arr.length; k++) {
-          var m = arr[k];
-          if (k < n) { m.visible = true; m.material = _held_mat(m); }
-          else if (layoutDone) { m.visible = true; m.material = _ghost; }
-          else { m.visible = false; }
-        }
-      });
-
-      var hs = tempOf('hole'), cs = tempOf('conc');
-      var hn = Math.round(hs.length * holesP);
-      hs.forEach(function(o,k){ o.visible = k < hn; });
-      var cn = Math.round(cs.length * concP);
-      cs.forEach(function(o,k){ o.visible = k < cn; });
-
-      // camera: slow orbit, easing in from a wider shot
-      if (CFG().orbit) d.th = _cam0.th + el * CFG().orbitSpeed;
-      var ease = Math.min(1, el / Math.max(0.001, dur * 0.7));
-      d.di = _cam0.di * (CFG().startWide + (1 - CFG().startWide) * (ease * ease * (3 - 2 * ease)));
-
-      caption(cur.label || '', el / dur);
       _raf = requestAnimationFrame(tick);
     });
   };
 
-  // original material for a mesh, from what we held at capture
-  var _matMap = null;
-  function _held_mat(m){
-    if (!_matMap) { _matMap = new Map(); _held.forEach(function(h){ _matMap.set(h.m, h.mat); }); }
-    return _matMap.get(m) || m.material;
-  }
-  var _origRestore = restore;
-  restore = function(){ _matMap = null; _origRestore(); };
-
   // ---- button --------------------------------------------------------------
   function syncBtn(){
-    var b = document.getElementById('baPlayBtn');
-    if (b) b.innerHTML = BA.running ? '&#9632;' : '&#9654;';
+    var b = document.getElementById('bgPlayBtn');
+    if (b) { b.innerHTML = G.running ? '&#9632;' : '&#9654;'; b.title = G.running ? 'Stop the build guide' : 'Play the build guide'; }
   }
-  BA.mountButton = function(){
-    var h = host(); if (!h || document.getElementById('baPlayBtn')) return;
+  G.mountButton = function(){
+    var h = host(); if (!h || document.getElementById('bgPlayBtn')) return;
     if (getComputedStyle(h).position === 'static') h.style.position = 'relative';
     var b = document.createElement('button');
-    b.id = 'baPlayBtn';
-    b.title = 'Play the build sequence';
-    b.onclick = function(ev){ ev.preventDefault(); ev.stopPropagation(); BA.toggle(); };
+    b.id = 'bgPlayBtn';
+    b.title = 'Play the build guide';
+    b.onclick = function(ev){ ev.preventDefault(); ev.stopPropagation(); G.toggle(); };
     b.style.cssText = 'position:absolute;left:12px;top:12px;z-index:41;width:36px;height:36px;'
       + 'border-radius:50%;border:1px solid rgba(255,255,255,.35);background:rgba(20,20,28,.72);'
       + 'color:#fff;font-size:13px;line-height:1;cursor:pointer;backdrop-filter:blur(3px);';
@@ -3302,12 +3550,11 @@ window.BUILD_ANIM = window.BUILD_ANIM || {
     h.appendChild(b);
   };
   try {
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function(){ setTimeout(BA.mountButton, 1200); });
-    else setTimeout(BA.mountButton, 1200);
-    setInterval(BA.mountButton, 3000);   // the viewport is rebuilt on some paths
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function(){ setTimeout(G.mountButton, 1200); });
+    else setTimeout(G.mountButton, 1200);
+    setInterval(G.mountButton, 3000);
   } catch(e){}
 })();
-
 window.SKIRT_VIEW = window.SKIRT_VIEW || { faceFt: 1.0 };
 
 // ── 3D SNAPSHOT FRAMING ─────────────────────────────────────────────────────
@@ -29979,7 +30226,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M236-1208';
+window.SAUCE_BUILD = 'M237-1208';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
