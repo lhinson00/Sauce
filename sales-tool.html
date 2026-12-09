@@ -6325,6 +6325,124 @@ function _hideCardsOnNonEnclosedWalls(nonEnclosedWalls) {
   });
 }
 
+// Customers who already own a building and call back to enclose a side, add a
+// garage door, hang a lean-to. The work being added is the finished building
+// minus the building that is already standing, and both come out of the same
+// calculator, so the difference is the add-on and nothing else.
+window.SauceAddOn = (function(){
+  function tally(items){
+    var map = {};
+    (items || []).forEach(function(it){
+      var k = [it.category||'', it.sku||'', it.description||'',
+               it.metalLength||'', it.boardLen||''].join('\u241F');
+      if (!map[k]) map[k] = { category:it.category, sku:it.sku, description:it.description,
+                              detail:it.detail, metalLength:it.metalLength, boardLen:it.boardLen,
+                              fixedCost:it.fixedCost, quantity:0 };
+      map[k].quantity += (parseFloat(it.quantity) || 0);
+    });
+    return map;
+  }
+
+  // The material list a stored configuration produces. The live build is put
+  // back by the caller - never leave the tool sitting on a borrowed config.
+  function itemsFor(cfg){
+    if (!cfg) return null;
+    try {
+      restoreConfig(JSON.parse(JSON.stringify(cfg)));
+      var c = window.SauceMaterials.calculate();
+      return (c && c.items) || c || [];
+    } catch(e) {
+      console.warn('[AddOn] could not calculate that configuration', e);
+      return null;
+    }
+  }
+
+  // ship    - what has to be ordered for the add-on
+  // onSite  - what the building no longer carries. The customer already has
+  //           these, so they are not shipped again and they are not a credit.
+  // swapped - a line that changes length or spec rather than quantity, which
+  //           is the one case where what he already owns stops being usable.
+  function diff(beforeItems, afterItems){
+    var A = tally(beforeItems), B = tally(afterItems);
+    var ship = [], onSite = [];
+    Object.keys(B).forEach(function(k){
+      var d = B[k].quantity - ((A[k] && A[k].quantity) || 0);
+      if (d > 0.0001) { var r = Object.assign({}, B[k]); r.quantity = d; ship.push(r); }
+    });
+    Object.keys(A).forEach(function(k){
+      var d = ((B[k] && B[k].quantity) || 0) - A[k].quantity;
+      if (d < -0.0001) { var r = Object.assign({}, A[k]); r.quantity = -d; onSite.push(r); }
+    });
+    // Pair a dropped line with an added line of the same SKU: same part, new
+    // size. Those are replacements, not additions.
+    function lenOf(it){ return it.metalLength || (it.boardLen ? it.boardLen + "'" : ''); }
+    function roll(list, sku){
+      var hits = list.filter(function(x){ return x.sku === sku; });
+      var qty = 0, lens = [];
+      hits.forEach(function(x){ qty += x.quantity; var L = lenOf(x); if (L && lens.indexOf(L) < 0) lens.push(L); });
+      return { qty:qty, lens:lens, desc:(hits[0]||{}).description || '' };
+    }
+    var swapped = [], seenSku = [];
+    onSite.forEach(function(o){
+      if (seenSku.indexOf(o.sku) >= 0) return;
+      if (!ship.some(function(x){ return x.sku === o.sku; })) return;
+      seenSku.push(o.sku);
+      swapped.push({ sku:o.sku, out:roll(onSite, o.sku), inn:roll(ship, o.sku) });
+    });
+    ship.sort(byCat); onSite.sort(byCat);
+    return { ship:ship, onSite:onSite, swapped:swapped };
+  }
+  function byCat(a,b){
+    return String(a.category||'').localeCompare(String(b.category||''))
+        || String(a.sku||'').localeCompare(String(b.sku||''));
+  }
+
+  // Diff two saved comparison options, leaving the live build untouched.
+  function between(cfgBefore, cfgAfter){
+    var live = null;
+    try { live = JSON.parse(JSON.stringify(serializeConfig())); } catch(e) {}
+    var A = itemsFor(cfgBefore), B = itemsFor(cfgAfter);
+    try { if (live) restoreConfig(live); } catch(e) { console.warn('[AddOn] restore failed', e); }
+    if (!A || !B) return null;
+    return diff(A, B);
+  }
+
+  // What to charge. The already-on-site lines are deliberately left out: the
+  // customer keeps those parts and gets no credit, so pricing the difference
+  // between the two buildings would undercharge by exactly their value. Only
+  // what ships is billed. Markup and tax follow the quote: markup on material,
+  // tax on raw material before markup, nothing when farm tax exempt.
+  function price(split, labor){
+    if (!split) return null;
+    var mat = 0, priced = 0;
+    split.ship.forEach(function(it){
+      var v = 0;
+      try { v = window._lineTotal(it) || 0; } catch(e) {}
+      if (v > 0) priced++;
+      mat += v;
+    });
+    var tbl = (window.SauceMaterials && window.SauceMaterials._priceTable) || {};
+    var haveTable = Object.keys(tbl).length > 0;
+
+    var mftPct = 0;
+    try { mftPct = window.markupPct() || 0; } catch(e) {}
+    var mft = mat * (mftPct / 100);
+
+    var farm = false;
+    try { farm = !!(document.getElementById('st_farmTax') || {}).checked; } catch(e) {}
+    var rate = 0;
+    try { rate = (window.SauceRates && window.SauceRates.v('labor.taxRate')) || 0; } catch(e) {}
+    var tax = farm ? 0 : mat * rate;
+
+    var lab = Math.max(0, parseFloat(labor) || 0);
+    return { material:mat, mftPct:mftPct, mft:mft, tax:tax, taxRate:rate, farm:farm,
+             labor:lab, total:mat + mft + tax + lab,
+             haveTable:haveTable, priced:priced, lines:split.ship.length };
+  }
+
+  return { tally:tally, diff:diff, between:between, itemsFor:itemsFor, price:price };
+})();
+
 function buildWallGrid(){
   var g=document.getElementById('wallGrid'); g.innerHTML='';
   WALLS.forEach(function(wall){
@@ -6434,6 +6552,7 @@ function buildWallGrid(){
       wrap.appendChild(custBtn);
       wrap.appendChild(box);
     })(wall);
+
 
     g.appendChild(wrap);
   });
@@ -30715,7 +30834,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M254-1209';
+window.SAUCE_BUILD = 'M262-1209';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -74194,6 +74313,167 @@ document.addEventListener('DOMContentLoaded', function(){ populateColorDropdowns
     if (m && m.style.display !== 'none') renderModal();
   };
 
+  // ── Materials added between two saved options ─────────
+  CMP._addOn = {};
+  CMP.materialsAdded = function(i, j) {
+    var a = CMP.slots[i], b = CMP.slots[j];
+    var out = document.getElementById('cmpAddOn' + i + '_' + j);
+    if (!out) return;
+    if (out.innerHTML) { out.innerHTML = ''; return; }
+    if (!a || !b || !a.cfg || !b.cfg) {
+      out.innerHTML = '<div class="cmp-changes-none">Those options were saved without a '
+        + 'configuration, so the material list cannot be rebuilt.</div>';
+      return;
+    }
+    out.innerHTML = '<div class="cmp-changes-none">Working out the difference\u2026</div>';
+    setTimeout(function(){
+      var r = null;
+      try { r = window.SauceAddOn.between(a.cfg, b.cfg); } catch(e) { console.warn(e); }
+      if (!r) { out.innerHTML = '<div class="cmp-changes-none">Could not rebuild those '
+        + 'material lists.</div>'; return; }
+      CMP._addOn[i + '_' + j] = r;
+      var h = '';
+      function rows(list){
+        return list.map(function(it){
+          var ln = it.metalLength ? it.metalLength : (it.boardLen ? it.boardLen + "'" : '');
+          return '<tr><td class="q">' + (Math.round(it.quantity * 100) / 100) + '</td>'
+               + '<td class="s">' + esc(it.sku || '') + '</td>'
+               + '<td>' + esc(it.description || '')
+               + (ln ? ' <span class="len">' + esc(ln) + '</span>' : '') + '</td></tr>';
+        }).join('');
+      }
+      // Labor starts from the difference between the two options, which is the
+      // labor the added work carries on a new build. Working inside a building
+      // that is already standing is not the same job, so it is editable.
+      function laborGuess(){
+        var ta = a.totals || {}, tb = b.totals || {};
+        var k = Object.keys(tb).filter(function(x){ return ta[x] && tb[x]; })[0];
+        if (!k) return 0;
+        return Math.max(0, (tb[k].labor || 0) - (ta[k].labor || 0));
+      }
+      r._labor = (r._labor != null) ? r._labor : laborGuess();
+      if (r.ship.length) {
+        h += '<div class="cmp-addon-h">Ships to the job \u2014 ' + r.ship.length + ' lines</div>'
+           + '<table class="cmp-addon-t">' + rows(r.ship) + '</table>';
+      } else {
+        h += '<div class="cmp-changes-none">Nothing to add \u2014 these build the same parts.</div>';
+      }
+      if (r.onSite.length) {
+        h += '<div class="cmp-addon-h off">Already on site \u2014 not shipped, not credited</div>'
+           + '<table class="cmp-addon-t off">' + rows(r.onSite) + '</table>';
+      }
+      if (r.swapped.length) {
+        h += '<div class="cmp-addon-h warn">Replaced, not added \u2014 check these</div>'
+           + '<ul class="cmp-changes-list">'
+           + r.swapped.map(function(sw){
+               function span(x){ return x.lens.length
+                 ? ' <span class="len">' + esc(x.lens[0]
+                   + (x.lens.length > 1 ? '\u2013' + x.lens[x.lens.length-1] : '')) + '</span>' : ''; }
+               return '<li>' + esc(sw.sku) + ': ' + (Math.round(sw.out.qty*100)/100) + ' '
+                    + esc(sw.out.desc) + span(sw.out) + ' come out, '
+                    + (Math.round(sw.inn.qty*100)/100) + ' ' + esc(sw.inn.desc) + span(sw.inn)
+                    + ' go in. Same part, different size \u2014 what he already has will not work.</li>';
+             }).join('') + '</ul>';
+      }
+      if (r.ship.length) {
+        h += CMP._addOnPriceHtml(i, j);
+        h += '<button class="cmp-addon-btn csv" onclick="window._CompareEngine.addOnCSV('
+           + i + ',' + j + ')">Export add-on list to CSV</button>';
+      }
+      out.innerHTML = h;
+    }, 30);
+  };
+
+  CMP._addOnPriceHtml = function(i, j) {
+    var r = CMP._addOn[i + '_' + j];
+    if (!r) return '';
+    var p = window.SauceAddOn.price(r, r._labor);
+    if (!p) return '';
+    function m(v){ return '$' + (Math.round(v)).toLocaleString('en-US'); }
+    if (!p.haveTable || (p.material === 0 && p.lines > 0)) {
+      return '<div class="cmp-addon-h warn">Price</div>'
+           + '<div class="cmp-changes-none">Material prices have not loaded for this session, '
+           + 'so the add-on cannot be priced. Open the materials list once to pull them in, '
+           + 'then click this again.</div>';
+    }
+    var h = '<div class="cmp-addon-h">Price</div><table class="cmp-addon-p">';
+    h += '<tr><td>Material' + (p.priced < p.lines
+        ? ' <span class="len">' + (p.lines - p.priced) + ' line(s) have no price</span>' : '')
+      + '</td><td>' + m(p.material) + '</td></tr>';
+    if (p.mftPct) h += '<tr><td>Material markup <span class="len">' + p.mftPct
+      + '%</span></td><td>' + m(p.mft) + '</td></tr>';
+    h += '<tr><td>Sales tax' + (p.farm ? ' <span class="len">farm exempt</span>'
+      : ' <span class="len">' + (Math.round(p.taxRate * 10000) / 100) + '%</span>')
+      + '</td><td>' + m(p.tax) + '</td></tr>';
+    h += '<tr><td>Labor <input class="cmp-addon-lab" type="number" min="0" step="50" value="'
+      + Math.round(p.labor) + '" oninput="window._CompareEngine.setAddOnLabor(' + i + ',' + j
+      + ',this.value)"></td><td>' + m(p.labor) + '</td></tr>';
+    h += '<tr class="tot"><td>Add-on total</td><td>' + m(p.total) + '</td></tr>';
+    h += '</table><div class="cmp-addon-note" style="margin-top:6px;">Delivery is not included '
+       + '\u2014 add freight on the quote.</div>';
+    return h;
+  };
+
+  CMP.setAddOnLabor = function(i, j, v) {
+    var r = CMP._addOn[i + '_' + j];
+    if (!r) return;
+    r._labor = Math.max(0, parseFloat(v) || 0);
+    var out = document.getElementById('cmpAddOn' + i + '_' + j);
+    if (!out) return;
+    // Repaint only the money column so the field keeps focus while typing.
+    var p = window.SauceAddOn.price(r, r._labor);
+    var t = out.querySelector('.cmp-addon-p');
+    if (!t || !p) return;
+    var cells = t.querySelectorAll('tr td:last-child');
+    if (cells.length >= 2) {
+      cells[cells.length - 2].textContent = '$' + Math.round(p.labor).toLocaleString('en-US');
+      cells[cells.length - 1].textContent = '$' + Math.round(p.total).toLocaleString('en-US');
+    }
+  };
+
+  CMP.addOnCSV = function(i, j) {
+    var r = CMP._addOn[i + '_' + j];
+    if (!r) return;
+    var a = CMP.slots[i] || {}, b = CMP.slots[j] || {};
+    function esc2(v){ v = String(v == null ? '' : v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g,'""') + '"' : v; }
+    var L = [];
+    L.push('ADD-ON MATERIAL LIST');
+    L.push('From,' + esc2(a.label || '') + ',' + esc2(a.dims || ''));
+    L.push('To,'   + esc2(b.label || '') + ',' + esc2(b.dims || ''));
+    L.push('');
+    L.push('SHIPS TO THE JOB');
+    L.push('SKU,Description,Quantity,Detail');
+    r.ship.forEach(function(it){
+      L.push([esc2(it.sku), esc2(it.description), (Math.round(it.quantity*100)/100), esc2(it.detail)].join(','));
+    });
+    if (r.onSite.length) {
+      L.push('');
+      L.push('ALREADY ON SITE - DO NOT SHIP');
+      L.push('SKU,Description,Quantity,Detail');
+      r.onSite.forEach(function(it){
+        L.push([esc2(it.sku), esc2(it.description), (Math.round(it.quantity*100)/100), esc2(it.detail)].join(','));
+      });
+    }
+    var pr = window.SauceAddOn.price(r, r._labor);
+    if (pr && pr.haveTable) {
+      L.push('');
+      L.push('PRICE');
+      L.push('Material,' + pr.material.toFixed(2));
+      if (pr.mftPct) L.push('Material markup ' + pr.mftPct + '%,' + pr.mft.toFixed(2));
+      L.push('Sales tax' + (pr.farm ? ' (farm exempt)' : ''), pr.tax.toFixed(2));
+      L.push('Labor,' + pr.labor.toFixed(2));
+      L.push('Add-on total,' + pr.total.toFixed(2));
+      L.push('Delivery not included');
+    }
+    var blob = new Blob([L.join('\n')], { type:'text/csv' });
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement('a');
+    link.href = url;
+    link.download = 'addon_' + String(b.dims || 'list').replace(/[^0-9a-zA-Z]+/g,'') + '.csv';
+    document.body.appendChild(link); link.click(); document.body.removeChild(link);
+    setTimeout(function(){ URL.revokeObjectURL(url); }, 2000);
+  };
+
   // ── Open modal ────────────────────────────────────────
   CMP.open = function() {
     if (CMP.slots.length === 0) {
@@ -75364,6 +75644,31 @@ document.addEventListener('DOMContentLoaded', function(){ populateColorDropdowns
       }
       deltaHtml += '</div>';
     }
+    // What to order when a customer adds to a building he already owns. This
+    // sits outside the priced delta above on purpose: a material list does not
+    // need prices, and the delta is skipped entirely when none have loaded.
+    if (slots.length >= 2) {
+      var addHtml = '';
+      for (var _ai = 0; _ai < slots.length - 1; _ai++) {
+        for (var _aj = _ai + 1; _aj < slots.length; _aj++) {
+          if (!slots[_ai].cfg || !slots[_aj].cfg) continue;
+          addHtml += '<div class="cmp-changes-block">'
+            + '<button class="cmp-addon-btn" onclick="window._CompareEngine.materialsAdded('
+            + _ai + ',' + _aj + ')">' + esc(slots[_ai].label) + ' \u2192 '
+            + esc(slots[_aj].label) + '</button>'
+            + '<div class="cmp-addon-out" id="cmpAddOn' + _ai + '_' + _aj + '"></div>'
+            + '</div>';
+        }
+      }
+      if (addHtml) {
+        deltaHtml += '<div class="cmp-changes-wrap">'
+          + '<div class="cmp-delta-title" style="margin-top:16px;">Materials Added</div>'
+          + '<div class="cmp-addon-note">Build what is standing, save it, then add the work '
+          + 'the customer wants and save that. This lists only the parts between the two.</div>'
+          + addHtml + '</div>';
+      }
+    }
+
     var isAdminUser = !!(window.currentUser && window.currentUser.token);
     deltaHtml += '<div class="cmp-send-wrap">'
       + '<div style="font-size:9px;font-weight:700;text-transform:uppercase;letter-spacing:1px;color:#888;margin-bottom:6px;">Notes (optional)</div>'
@@ -75405,6 +75710,26 @@ document.addEventListener('DOMContentLoaded', function(){ populateColorDropdowns
     var style = document.createElement('style');
     style.textContent = [
       '#cmpModal{display:none;position:fixed;inset:0;z-index:9800;background:rgba(0,0,0,.65);backdrop-filter:blur(4px);overflow-y:auto;}',
+      '.cmp-addon-btn{margin-top:8px;padding:6px 12px;border-radius:7px;border:1px solid rgba(var(--gold-rgb),.35);background:rgba(var(--gold-rgb),.08);color:var(--gold);font-size:10px;font-weight:800;font-family:Outfit,sans-serif;cursor:pointer;letter-spacing:.3px;}',
+      '.cmp-addon-btn.csv{margin-top:10px;border-color:rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:#e2e8f0;}',
+      '.cmp-addon-h{margin-top:12px;font-size:9px;font-weight:800;text-transform:uppercase;letter-spacing:1px;color:var(--gold);}',
+      '.cmp-addon-h.off{color:#8aa0b8;}',
+      '.cmp-addon-h.warn{color:#ffb020;}',
+      '.cmp-addon-t{width:100%;border-collapse:collapse;margin-top:5px;}',
+      '.cmp-addon-t td{padding:3px 6px;font-size:11px;color:#e2e8f0;border-bottom:1px solid rgba(255,255,255,.06);}',
+      '.cmp-addon-t td.q{width:46px;text-align:right;font-weight:800;color:var(--gold);}',
+      '.cmp-addon-t td.s{width:120px;color:#8aa0b8;font-size:10px;}',
+      '.cmp-addon-t.off td{color:#8aa0b8;}',
+      '.cmp-addon-out{margin-top:4px;}',
+      '.cmp-addon-note{font-size:10px;color:#8aa0b8;margin:-2px 0 8px;line-height:1.5;}',
+      '.cmp-addon-t .len{color:#8aa0b8;font-size:10px;font-weight:700;}',
+      '.cmp-changes-list .len{color:#e2e8f0;font-size:11px;font-weight:800;}',
+      '.cmp-addon-p{width:100%;border-collapse:collapse;margin-top:6px;max-width:340px;}',
+      '.cmp-addon-p td{padding:4px 6px;font-size:12px;color:#e2e8f0;}',
+      '.cmp-addon-p td:last-child{text-align:right;font-weight:700;}',
+      '.cmp-addon-p .len{color:#8aa0b8;font-size:10px;font-weight:700;}',
+      '.cmp-addon-p tr.tot td{border-top:1px solid rgba(var(--gold-rgb),.35);padding-top:7px;color:var(--gold);font-weight:900;font-size:13px;}',
+      '.cmp-addon-lab{width:72px;margin-left:6px;padding:2px 5px;border-radius:5px;border:1px solid rgba(255,255,255,.15);background:rgba(255,255,255,.06);color:#e2e8f0;font-size:11px;font-family:Outfit,sans-serif;outline:none;}',
       '#cmpInner{max-width:980px;margin:28px auto;background:#1a2232;border-radius:16px;border:1px solid rgba(255,255,255,.1);box-shadow:0 24px 80px rgba(0,0,0,.6);overflow:hidden;}',
       '#cmpHeader{display:flex;align-items:center;gap:10px;padding:14px 20px;background:rgba(var(--gold-rgb),.07);border-bottom:1px solid rgba(var(--gold-rgb),.15);}',
       '#cmpHeaderTitle{font-family:Outfit,sans-serif;font-weight:800;font-size:14px;color:var(--gold);}',
