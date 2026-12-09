@@ -3070,6 +3070,15 @@ window.BUILD_GUIDE = window.BUILD_GUIDE || {
   concColor:     0xb9b9b4,
   footerWidth:   0.16,      // continuous footer width in world units (1 = 10 ft)
   footerDepth:   0.10,
+  gradeOn:       true,      // open on natural grade and cut the pad in
+  padMargin:     1.1,       // how far the graded pad runs past the building line
+  terrainSegs:   80,
+  terrainRelief: 0.105,     // how uneven the ground starts out
+  dirtColor:     0x6f5f45,
+  grassColor:    0x5f8540,
+  spoilColor:    0x6f5c42,
+  stringColor:   0xff9a2e,
+  batterColor:   0xcbb285,
   hiliteColor:   0xffb020,  // the part going in right now
   stepSecs:      3.2,       // default hold per step on auto-play
   settleSecs:    1.1,       // how long a member takes to travel in
@@ -3278,8 +3287,20 @@ window.BUILD_GUIDE = window.BUILD_GUIDE || {
     var S = [], cfg = C();
     function step(o){ S.push(o); }
 
-    step({ title:'Site prepared', sub:'Level pad, building squared and laid out.',
-           meshes:[], cam:{th:0.8,ph:0.30,di:1.7}, re:null, secs:2.4 });
+    if (cfg.gradeOn) {
+      step({ title:'The site as it sits',
+             sub:'Natural grade. The building is staked out where it will sit \u2014 the ground falls away across the footprint.',
+             meshes:[], site:true, cam:{th:0.62,ph:0.30,di:1.70}, re:null, secs:3.2 });
+      step({ title:'Pad cut and leveled',
+             sub:'High side cut down, low side filled, pad compacted and left dead level.',
+             meshes:[], grade:true, cam:{th:1.00,ph:0.52,di:1.95}, re:null, secs:4.2 });
+      step({ title:'Laid out and squared',
+             sub:'Batter boards set back off the corners, lines pulled on the post lines, diagonals checked.',
+             meshes:[], layout:true, cam:{th:0.80,ph:0.52,di:1.60}, re:null, secs:3.6 });
+    } else {
+      step({ title:'Site prepared', sub:'Level pad, building squared and laid out.',
+             meshes:[], cam:{th:0.8,ph:0.30,di:1.7}, re:null, secs:2.4 });
+    }
 
     if (cfg.blueprint) {
       step({ title:'Layout', sub:'Footprint and post centres marked on the ground.',
@@ -3318,9 +3339,10 @@ window.BUILD_GUIDE = window.BUILD_GUIDE || {
                re:g.re || /post/i, secs:3.2 });
       });
     } else {
-      step({ title:'Post holes dug', sub:'One per post, to the depth on the plan.',
-             meshes:[], holes:true, cam:{th:0.9,ph:0.30,di:1.35},
-             re:/footing pad|sackcrete/i, secs:3.0 });
+      step({ title:'Post holes augered',
+             sub:'One hole on every mark, down to the depth on the plan, spoil piled off to the side.',
+             meshes:[], holes:true, spoil:true, cam:{th:0.9,ph:0.30,di:1.35},
+             re:/footing pad|sackcrete/i, secs:3.4 });
 
       postGroups().forEach(function(g){
         step({ title:g.name, sub:'Plumb each post and brace it before moving on.',
@@ -3332,6 +3354,9 @@ window.BUILD_GUIDE = window.BUILD_GUIDE || {
              meshes:[], conc:true, cam:{th:0.9,ph:0.34,di:1.3},
              re:/sackcrete|footing pad/i, secs:3.0 });
     }
+
+    // Strings and batter boards come down once the posts are standing.
+    var _layOffAt = S.length;
 
     var _fr = framingSplit();
     // Steel trusses bear on the posts, so a steel job has no eave headers -
@@ -3374,7 +3399,8 @@ window.BUILD_GUIDE = window.BUILD_GUIDE || {
 
     step({ title:'Roof metal',
            sub:'Sheets run eave to ridge, lapped and screwed off.',
-           meshes: meshesOf('roof'), cam:{th:1.0,ph:0.50,di:1.3}, drop:0.5, ghost:true,
+           meshes: meshesOf('roof'), covers: _fr.upper.concat(meshesOf('trusses')),
+           cam:{th:1.0,ph:0.50,di:1.3}, drop:0.5, ghost:true,
            re:/roof metal|ridge|eave trim|closure/i, reNot:/screw|nail/i, secs:3.8 });
 
     step({ title:'Wall girts', sub:'Girts run post to post on centre.',
@@ -3382,7 +3408,8 @@ window.BUILD_GUIDE = window.BUILD_GUIDE || {
            re:/girt/i, reNot:/screw|nail/i, secs:3.2 });
 
     step({ title:'Wall metal', sub:'Sheets set plumb off the corner and lapped.',
-           meshes: meshesOf('wallPanels'), cam:{th:1.4,ph:0.20,di:1.25}, out:0.8, ghost:true,
+           meshes: meshesOf('wallPanels'), covers: _fr.girts.concat(_hdr),
+           cam:{th:1.4,ph:0.20,di:1.25}, out:0.8, ghost:true,
            re:/side metal|wall metal|wainscot|outside corner|j-?channel/i,
            reNot:/screw|bracket|bracing|nail/i, secs:3.6 });
 
@@ -3418,6 +3445,7 @@ window.BUILD_GUIDE = window.BUILD_GUIDE || {
         if (st.ghost) ghostable.add(m);
       });
     });
+    if (S[_layOffAt]) S[_layOffAt].layoutOff = true;
     S.__all = claimed;
     S.__ghostable = ghostable;
     return S;
@@ -3436,7 +3464,8 @@ window.BUILD_GUIDE = window.BUILD_GUIDE || {
     _held = []; _matMap = null; _posMap = null;
     var d = D3();
     if (_temp && d) { try { d.scene.remove(_temp); } catch(e){} }
-    _temp = null;
+    _temp = null; _terr = null;
+    if (_ground0) { _ground0.forEach(function(r){ r.o.visible = r.vis; }); _ground0 = null; }
     if (_ghost) { try { _ghost.dispose(); } catch(e){} _ghost = null; }
     if (_hi)    { try { _hi.dispose(); } catch(e){} _hi = null; }
     if (d && d.grps && _grpVis) {
@@ -3464,12 +3493,223 @@ window.BUILD_GUIDE = window.BUILD_GUIDE || {
       src.children.forEach(function(o){
         var p = wpos(o), key = p.x.toFixed(2)+','+p.z.toFixed(2);
         if (seen.indexOf(key) >= 0) return; seen.push(key);
+        void 0;
         var h = new T.Mesh(hg,hm); h.position.set(p.x,-0.25,p.z); h.visible=false; h.__bg='hole'; g.add(h);
         var c = new T.Mesh(cg,cm); c.position.set(p.x,-0.07,p.z); c.visible=false; c.__bg='conc'; g.add(c);
       });
     });
     addFooter(g, cm);
+    addSpoil(g, seen);
+    addTerrain(g);
+    addSite(g);
+    addLayout(g);
     d.scene.add(g); _temp = g;
+  }
+
+  // The pad. A flat green plane tells you nothing about what a crew actually
+  // does first, so the guide lays its own ground over the footprint: natural
+  // grade to begin with, cut down to a level pad as the grading step runs, and
+  // feathered back out to the original grade past the building line so the cut
+  // face stays visible.
+  var _terr = null, _terrBase = -0.004, _ground0 = null, _padHW = 2, _padHL = 3;
+  function _relief(x, z){
+    var R = C().terrainRelief || 0.085;
+    // A site falls one way. Past the pad the fall eases off so the horizon
+    // does not climb out of the frame.
+    var cx = Math.max(-6, Math.min(6, x)), cz = Math.max(-6, Math.min(6, z));
+    var tilt = cx * 0.135 + cz * 0.055;
+    var roll = R * ( 0.62*Math.sin(cx*0.90 + 0.7)*Math.cos(cz*0.75 - 0.4)
+                   + 0.30*Math.sin(cx*1.70 - 1.2)*Math.sin(cz*1.30 + 0.9) );
+    return tilt + roll;
+  }
+  // The scene's own ground is one flat 80x80 plane, so it cannot be graded.
+  // The guide stands its own ground in its place, same size and same grass,
+  // and puts the original back when it stops.
+  function _findGround(){
+    var d = D3(), out = [];
+    if (!d || !d.scene) return out;
+    d.scene.children.forEach(function(o){
+      if (o.type === 'GridHelper') { out.push(o); return; }
+      if (!o.isMesh || !o.geometry || o.geometry.type !== 'PlaneGeometry') return;
+      var pr = o.geometry.parameters || {};
+      if ((pr.width || 0) >= 40) out.push(o);
+    });
+    return out;
+  }
+  function addTerrain(g){
+    _terr = null; _ground0 = null;
+    if (!C().gradeOn) return;
+    var T = THREE, Qd = window._Q || window.Q || {}, Sc = 0.1;
+    var halfW = (parseFloat(Qd.w) || 40) / 2 * Sc;
+    var halfL = (parseFloat(Qd.l) || 60) / 2 * Sc;
+    (window._shedConfigs || []).forEach(function(sc){
+      if (!sc || !sc.w) return;
+      var out = (parseFloat(sc.w) || 0) * Sc;
+      if (sc.wall === 'left' || sc.wall === 'right') halfW += out / 2;
+      else halfL += out / 2;
+    });
+
+    // Stand in for the scene's ground: same footprint, same grass.
+    var found = _findGround(), src = null, size = 80;
+    found.forEach(function(o){
+      if (!o.isMesh) return;
+      var pr = o.geometry.parameters || {};
+      if (!src || o.position.y >= src.position.y) { src = o; size = pr.width || 80; }
+    });
+    _ground0 = found.map(function(o){ return { o:o, vis:o.visible }; });
+    found.forEach(function(o){ o.visible = false; });
+
+    var M = C().padMargin || 1.1, N = C().terrainSegs || 80, PM = M * 0.3;
+    var geo = new T.PlaneGeometry(size, size, N, N);
+    geo.rotateX(-Math.PI / 2);
+    var pos = geo.attributes.position, n = pos.count;
+    var raw = new Float32Array(n), tgt = new Float32Array(n), col = new Float32Array(n * 3);
+    for (var i = 0; i < n; i++) {
+      var x = pos.getX(i), z = pos.getZ(i);
+      raw[i] = _relief(x, z) + _terrBase;
+      var mx = (Math.abs(x) - (halfW + PM)) / (M - PM);
+      var mz = (Math.abs(z) - (halfL + PM)) / (M - PM);
+      var m  = Math.max(0, Math.min(1, Math.max(mx, mz)));
+      var w  = 1 - (m * m * (3 - 2 * m));        // 1 on the pad, 0 past the margin
+      tgt[i] = raw[i] * (1 - w) + _terrBase * w;
+      pos.setY(i, raw[i]);
+      col[i*3] = col[i*3+1] = col[i*3+2] = 1;
+    }
+    geo.setAttribute('color', new T.BufferAttribute(col, 3));
+    // Clone the ground's own material so the grass texture carries over; the
+    // vertex colour then just tints it brown where the dirt has been worked.
+    var m2;
+    if (src && src.material && src.material.clone) {
+      m2 = src.material.clone(); m2.vertexColors = true;
+    } else {
+      m2 = new T.MeshLambertMaterial({ color:C().grassColor, vertexColors:true });
+    }
+    m2.side = T.DoubleSide;
+    var mesh = new T.Mesh(geo, m2);
+    mesh.position.y = (src ? src.position.y : 0) + 0.001;
+    mesh.receiveShadow = true; mesh.__bg = 'terrain';
+    g.add(mesh);
+
+    // The graded pad itself: bare, compacted earth over the footprint and the
+    // working margin around it, fading in as the dirt work finishes.
+    var pMat = new T.MeshLambertMaterial({ color:C().dirtColor, transparent:true, opacity:0 });
+    var pad = new T.Mesh(new T.PlaneGeometry((halfW + PM) * 2, (halfL + PM) * 2), pMat);
+    pad.rotation.x = -Math.PI / 2;
+    pad.position.set(0, _terrBase + 0.0015, 0);
+    pad.receiveShadow = true; pad.__bg = 'pad';
+    g.add(pad);
+
+    _padHW = halfW; _padHL = halfL;
+    _terr = { mesh:mesh, geo:geo, raw:raw, tgt:tgt, n:n, t:-1, pad:pMat };
+    setGrade(0);
+  }
+  // Grading: the pad drops to level and goes from turf to bare dirt as it does.
+  function setGrade(t){
+    if (!_terr) return;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    if (Math.abs(t - _terr.t) < 0.002) return;
+    _terr.t = t;
+    var g = _terr.geo, pos = g.attributes.position;
+    for (var i = 0; i < _terr.n; i++) {
+      pos.setY(i, _terr.raw[i] + (_terr.tgt[i] - _terr.raw[i]) * t);
+    }
+    pos.needsUpdate = true; g.computeVertexNormals();
+    if (_terr.pad) _terr.pad.opacity = Math.max(0, Math.min(1, (t - 0.25) / 0.6));
+  }
+
+  // Spoil beside each hole - the dirt the auger brought up.
+  function addSpoil(g, seen){
+    var T = THREE, m = new T.MeshLambertMaterial({ color:C().spoilColor });
+    var geo = new T.ConeGeometry(0.075, 0.055, 9);
+    (seen || []).forEach(function(key){
+      var pr = key.split(','), x = parseFloat(pr[0]), z = parseFloat(pr[1]);
+      var a = Math.atan2(z, x) || 0.3;
+      var o = new T.Mesh(geo, m);
+      o.position.set(x + Math.cos(a) * 0.135, _terrBase + 0.027, z + Math.sin(a) * 0.135);
+      o.visible = false; o.__bg = 'spoil'; g.add(o);
+    });
+  }
+
+  // The rough stake-out, traced on the ground as it lies. Following the natural
+  // grade is the point: the line visibly rises and falls, which is what tells
+  // you the site needs cutting before anything else happens.
+  function addSite(g){
+    if (!C().gradeOn) return;
+    var T = THREE;
+    var mat  = new T.MeshBasicMaterial({ color:C().stringColor });
+    var wood = new T.MeshLambertMaterial({ color:C().batterColor });
+    var hw = _padHW, hl = _padHL;
+    function gy(x, z){ return _relief(x, z) + _terrBase + 0.012; }
+    function run(ax, fixed, c0, c1){
+      var N = 26;
+      for (var i = 0; i < N; i++){
+        var t0 = c0 + (c1-c0)*(i/N), t1 = c0 + (c1-c0)*((i+1)/N);
+        var x0 = ax === 'x' ? t0 : fixed, z0 = ax === 'x' ? fixed : t0;
+        var x1 = ax === 'x' ? t1 : fixed, z1 = ax === 'x' ? fixed : t1;
+        var y0 = gy(x0,z0), y1 = gy(x1,z1);
+        var dir = new T.Vector3(x1-x0, y1-y0, z1-z0);
+        var len = dir.length(); if (len < 1e-5) continue;
+        var o = new T.Mesh(new T.BoxGeometry(len, 0.008, 0.008), mat);
+        o.position.set((x0+x1)/2, (y0+y1)/2, (z0+z1)/2);
+        o.quaternion.setFromUnitVectors(new T.Vector3(1,0,0), dir.normalize());
+        o.visible = false; o.__bg = 'site'; g.add(o);
+      }
+    }
+    run('x', -hl, -hw, hw); run('x', hl, -hw, hw);
+    run('z', -hw, -hl, hl); run('z',  hw, -hl, hl);
+    // a survey stake at each corner, flagged
+    [[-1,-1],[1,-1],[-1,1],[1,1]].forEach(function(q){
+      var x = q[0]*hw, z = q[1]*hl, b = gy(x,z);
+      var st = new T.Mesh(new T.BoxGeometry(0.012, 0.11, 0.012), wood);
+      st.position.set(x, b + 0.055, z); st.visible = false; st.__bg = 'site'; g.add(st);
+      var fl = new T.Mesh(new T.BoxGeometry(0.014, 0.030, 0.014), mat);
+      fl.position.set(x, b + 0.118, z); fl.visible = false; fl.__bg = 'site'; g.add(fl);
+    });
+  }
+
+  // Batter boards set back off each corner, lines pulled on the post lines,
+  // and a mark at every post centre - how the footprint is squared before a
+  // single hole is dug.
+  function addLayout(g){
+    var T = THREE, d = D3(), Qd = window._Q || window.Q || {}, Sc = 0.1;
+    var halfW = (parseFloat(Qd.w) || 40) / 2 * Sc;
+    var halfL = (parseFloat(Qd.l) || 60) / 2 * Sc;
+    var sMat = new T.MeshBasicMaterial({ color:C().stringColor });
+    var bMat = new T.MeshLambertMaterial({ color:C().batterColor });
+    var y = _terrBase + 0.09, t = 0.006;
+    function line(cx, cz, sx, sz){
+      var o = new T.Mesh(new T.BoxGeometry(sx, t, sz), sMat);
+      o.position.set(cx, y, cz); o.visible = false; o.__bg = 'layout'; g.add(o);
+    }
+    line(0, -halfL, halfW * 2, t); line(0, halfL, halfW * 2, t);
+    line(-halfW, 0, t, halfL * 2); line(halfW, 0, t, halfL * 2);
+    // batter boards: two stakes and a cross board, set back off each corner
+    [[-1,-1],[1,-1],[-1,1],[1,1]].forEach(function(q){
+      var cx = q[0] * (halfW + 0.16), cz = q[1] * (halfL + 0.16);
+      [[-0.075,0],[0.075,0]].forEach(function(o2){
+        var st = new T.Mesh(new T.BoxGeometry(0.014, 0.13, 0.014), bMat);
+        st.position.set(cx + o2[0], _terrBase + 0.065, cz); st.visible = false;
+        st.__bg = 'layout'; g.add(st);
+      });
+      var cb = new T.Mesh(new T.BoxGeometry(0.19, 0.016, 0.012), bMat);
+      cb.position.set(cx, _terrBase + 0.115, cz);
+      cb.rotation.y = Math.atan2(-q[1], -q[0]) + Math.PI / 2;
+      cb.visible = false; cb.__bg = 'layout'; g.add(cb);
+    });
+    // a mark at every post centre
+    var mMat = new T.MeshBasicMaterial({ color:C().stringColor });
+    var mGeo = new T.CylinderGeometry(0.018, 0.018, 0.004, 8);
+    var seen2 = [];
+    ['mainPosts','posts'].forEach(function(k){
+      var src = d && d.grps && d.grps[k]; if (!src) return;
+      src.children.forEach(function(o){
+        var pp = wpos(o), key = pp.x.toFixed(2) + ',' + pp.z.toFixed(2);
+        if (seen2.indexOf(key) >= 0) return; seen2.push(key);
+        var mk = new T.Mesh(mGeo, mMat);
+        mk.position.set(pp.x, _terrBase + 0.004, pp.z);
+        mk.visible = false; mk.__bg = 'layout'; g.add(mk);
+      });
+    });
   }
 
   // The footer runs the perimeter of the building, and along the outer post
@@ -3560,6 +3800,15 @@ window.BUILD_GUIDE = window.BUILD_GUIDE || {
       });
     }
 
+    // Sheeted surfaces close over the framing behind them.
+    for (var ci = 0; ci <= idx; ci++) {
+      var sc = steps[ci];
+      if (!sc.covers || !sc.covers.length) continue;
+      if (ci < idx) { sc.covers.forEach(function(m){ m.visible = false; }); continue; }
+      var cmap = coverThresholds(sc);
+      sc.covers.forEach(function(m){ if (p >= (cmap.get(m) || 0)) m.visible = false; });
+    }
+
     var hs = tempOf('hole'), cs = tempOf('conc'), fs2 = tempOf('footer');
     var holesOn = false, concOn = false, footOn = false;
     for (var i = 0; i <= idx; i++) {
@@ -3573,8 +3822,55 @@ window.BUILD_GUIDE = window.BUILD_GUIDE || {
     hs.forEach(function(o,k){ o.visible = holesOn && k < Math.round(hs.length*hp); });
     cs.forEach(function(o,k){ o.visible = concOn  && k < Math.round(cs.length*cp); });
     fs2.forEach(function(o,k){ o.visible = footOn && k < Math.round(fs2.length*fp); });
+
+    // Grading, layout and spoil.
+    var gradeOn = false, layOn = false, spoilOn = false;
+    for (var si = 0; si <= idx; si++) {
+      if (steps[si].grade)     gradeOn = true;
+      if (steps[si].layout)    layOn   = true;
+      if (steps[si].spoil)     spoilOn = true;
+      if (steps[si].layoutOff) { layOn = false; spoilOn = false; }
+    }
+    setGrade(gradeOn ? (steps[idx].grade ? p : 1) : 0);
+    var ls = tempOf('layout'), sps = tempOf('spoil'), sts = tempOf('site');
+    var lp2 = steps[idx].layout ? p : 1;
+    var sp2 = steps[idx].spoil  ? p : 1;
+    ls.forEach(function(o,k){  o.visible = layOn   && k < Math.round(ls.length  * lp2); });
+    sps.forEach(function(o,k){ o.visible = spoilOn && k < Math.round(sps.length * sp2); });
+    // The stake-out goes in with the dirt once the dozer starts.
+    var siteOn = false;
+    for (var qi = 0; qi <= idx; qi++) {
+      if (steps[qi].site)  siteOn = true;
+      if (steps[qi].grade) siteOn = false;
+    }
+    var stp = (steps[idx].site && !steps[idx].grade) ? p : 1;
+    sts.forEach(function(o,k){ o.visible = siteOn && k < Math.round(sts.length * stp); });
   }
   function _posOf(m){ return (_posMap && _posMap.get(m)) || m.position; }
+
+  // Once metal goes on you cannot see the framing behind it. The girts sit a
+  // couple of inches outboard of the wall panels and the purlins sit on top of
+  // the roof panels, so with every group forced visible the skeleton painted
+  // over the finished metal and the build read inside-out. Each covered member
+  // goes out of sight as the sheet nearest it lands, so the wall closes in in
+  // the same order the sheets are hung.
+  function coverThresholds(st){
+    if (st.__cov) return st.__cov;
+    var map = new Map(), arr = st.meshes || [], cov = st.covers || [];
+    var span = Math.max(0.0001, 1 - 1/Math.max(2, arr.length));
+    var pts = arr.map(function(m){ return wpos(m); });
+    cov.forEach(function(f){
+      var w = wpos(f), best = 0, bd = Infinity;
+      for (var k = 0; k < pts.length; k++){
+        var dx = pts[k].x - w.x, dy = pts[k].y - w.y, dz = pts[k].z - w.z;
+        var d2 = dx*dx + dy*dy + dz*dz;
+        if (d2 < bd) { bd = d2; best = k; }
+      }
+      map.set(f, pts.length ? (best / pts.length) * span : 0);
+    });
+    st.__cov = map;
+    return map;
+  }
 
   // ---- panel ---------------------------------------------------------------
   function mountPanel(){
@@ -24267,15 +24563,28 @@ function applyVoiceQuote(parsed, overlay) {
                 m.castShadow = true; grps.framing.add(m);
               }
               var _runZ = Math.min(sl/2, sh), _runX = Math.min(sw/2, sh);
+              // A brace cannot run through a door. Where an opening sits in the
+              // corner the brace was drawn straight across the garage door frame.
+              function _clearRun(gaps, c0, c1){
+                var lo = Math.min(c0, c1), hi = Math.max(c0, c1);
+                for (var i = 0; i < (gaps||[]).length; i++){
+                  var g = gaps[i];
+                  if (g && g.end > lo + 0.001 && g.start < hi - 0.001) return false;
+                }
+                return true;
+              }
+              function _gapsOf(id){ try { return wallGaps(id) || []; } catch(e) { return []; } }
               [{id:'left', x:-hw2},{id:'right', x:hw2}].forEach(function(ew){
                 if (_wOpenF(ew.id)) return;
-                diag('z', ew.x, -sl/2, -sl/2 + _runZ);
-                diag('z', ew.x,  sl/2,  sl/2 - _runZ);
+                var _g = _gapsOf(ew.id);
+                if (_clearRun(_g, -sl/2, -sl/2 + _runZ)) diag('z', ew.x, -sl/2, -sl/2 + _runZ);
+                if (_clearRun(_g,  sl/2,  sl/2 - _runZ)) diag('z', ew.x,  sl/2,  sl/2 - _runZ);
               });
               [{id:'front', z:-sl/2},{id:'back', z:sl/2}].forEach(function(gw){
                 if (_wOpenF(gw.id)) return;
-                diag('x', gw.z, -sw/2, -sw/2 + _runX);
-                diag('x', gw.z,  sw/2,  sw/2 - _runX);
+                var _g = _gapsOf(gw.id);
+                if (_clearRun(_g, -sw/2, -sw/2 + _runX)) diag('x', gw.z, -sw/2, -sw/2 + _runX);
+                if (_clearRun(_g,  sw/2,  sw/2 - _runX)) diag('x', gw.z,  sw/2,  sw/2 - _runX);
               });
             })();
 
@@ -30406,7 +30715,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M245-1209';
+window.SAUCE_BUILD = 'M254-1209';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
