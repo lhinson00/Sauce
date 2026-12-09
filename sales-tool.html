@@ -30834,7 +30834,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M262-1209';
+window.SAUCE_BUILD = 'M264-1209';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -74377,6 +74377,8 @@ document.addEventListener('DOMContentLoaded', function(){ populateColorDropdowns
       }
       if (r.ship.length) {
         h += CMP._addOnPriceHtml(i, j);
+        h += '<button class="cmp-addon-btn" onclick="window._CompareEngine.addOnQuotePDF('
+           + i + ',' + j + ')">Customer quote PDF</button>';
         h += '<button class="cmp-addon-btn csv" onclick="window._CompareEngine.addOnCSV('
            + i + ',' + j + ')">Export add-on list to CSV</button>';
       }
@@ -74429,6 +74431,177 @@ document.addEventListener('DOMContentLoaded', function(){ populateColorDropdowns
       cells[cells.length - 2].textContent = '$' + Math.round(p.labor).toLocaleString('en-US');
       cells[cells.length - 1].textContent = '$' + Math.round(p.total).toLocaleString('en-US');
     }
+  };
+
+  // Plain-language scope. The comparison phrasing ("Enclosure: Open -> Enclosed")
+  // is fine between two options on screen; on a document going to a customer it
+  // has to read like work being done to his building.
+  CMP._addOnScope = function(i, j) {
+    var a = CMP.slots[i] || {}, b = CMP.slots[j] || {};
+    var lines = [];
+    try {
+      var wa = ((a.cfg || {}).walls) || [], wb = ((b.cfg || {}).walls) || [];
+      var NAME = { left:'Left eave side', right:'Right eave side',
+                   front:'Front gable end', back:'Back gable end' };
+      wb.forEach(function(w){
+        var o = wa.filter(function(x){ return x.id === w.id; })[0] || {};
+        if (o.encl === w.encl) return;
+        var nm = NAME[w.id] || w.id;
+        if (w.encl === 'enclosed') lines.push('Enclose the ' + nm.toLowerCase() + '.');
+        else if (w.encl === 'partial') lines.push('Partially enclose the ' + nm.toLowerCase() + '.');
+        else if (w.encl === 'open') lines.push('Open up the ' + nm.toLowerCase() + '.');
+      });
+    } catch(e) {}
+    // Doors and anything else the feature comparison picks up.
+    try {
+      var fa = (a.features || {}), fb = (b.features || {});
+      var extra = diffFeatures(fa, fb) || [];
+      extra.forEach(function(t){
+        if (/^Enclosure:/i.test(t) || /^Size:/i.test(t)) return;
+        lines.push(String(t).replace(/\u2192/g, 'to'));
+      });
+    } catch(e) {}
+    var r = CMP._addOn[i + '_' + j];
+    if (r && r.swapped && r.swapped.length) {
+      r.swapped.forEach(function(sw){
+        var L = sw.inn.lens.length
+          ? ' (' + sw.inn.lens[0] + (sw.inn.lens.length > 1
+              ? ' to ' + sw.inn.lens[sw.inn.lens.length - 1] : '') + ')' : '';
+        lines.push('Supply ' + (Math.round(sw.inn.qty * 100) / 100) + ' new '
+          + String(sw.inn.desc || 'panels').toLowerCase() + L
+          + '. The existing panels on this wall are a shorter length and cannot be reused.');
+      });
+    }
+    if (!lines.length) lines.push('Materials and labor as listed.');
+    return lines;
+  };
+
+  CMP.addOnQuotePDF = function(i, j) {
+    var r = CMP._addOn[i + '_' + j];
+    if (!r) { alert('Open the materials list for these two options first.'); return; }
+    var p = window.SauceAddOn.price(r, r._labor);
+    if (!p || !p.haveTable) { alert('Material prices have not loaded, so this cannot be quoted yet.'); return; }
+
+    var J = window.jspdf && window.jspdf.jsPDF;
+    if (!J) { alert('PDF library not loaded. Please wait and try again.'); return; }
+    var doc = new J({ unit:'pt', format:'letter' });
+    var PW = 612, PH = 792, MG = 36;
+    var col = { navy:'#4B4B4B',
+                gold: (window.SaucePdfAccent ? window.SaucePdfAccent.resolve()
+                      : (window._brandHex ? window._brandHex() : '#FF8200')),
+                white:'#ffffff', text:'#333333', muted:'#666666', onDark:'#ffffff' };
+    function hexToRGB(h){ h=String(h).replace('#',''); return [parseInt(h.slice(0,2),16),
+      parseInt(h.slice(2,4),16), parseInt(h.slice(4,6),16)]; }
+    function setFill(h){ var c=hexToRGB(h); doc.setFillColor(c[0],c[1],c[2]); }
+    function setDraw(h){ var c=hexToRGB(h); doc.setDrawColor(c[0],c[1],c[2]); }
+    function setTxt(h){ var c=hexToRGB(h); doc.setTextColor(c[0],c[1],c[2]); }
+    function money(v){ return '$' + Math.round(v).toLocaleString('en-US'); }
+
+    var b = CMP.slots[j] || {}, a = CMP.slots[i] || {};
+    var quoteId = 'ADD-' + Date.now().toString().slice(-8);
+    var dateStr = new Date().toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric'});
+
+    // Letterhead, same as a quote: the company's mark on clean paper.
+    var _brand = window._companySettings || {};
+    var _brandName = String(_brand.brandName || _brand.companyName || '').trim();
+    var LH = 0;
+    if (_brand.logoData) {
+      try {
+        var _p = doc.getImageProperties(_brand.logoData);
+        var _sc = Math.min(320 / _p.width, 84 / _p.height);
+        var _lw = _p.width * _sc, _lh = _p.height * _sc;
+        LH = 34 + _lh + 30;
+        setFill(col.white); doc.rect(0,0,PW,LH,'F');
+        doc.addImage(_brand.logoData, (PW-_lw)/2, 34, _lw, _lh);
+      } catch(e) { LH = 0; }
+    }
+    if (!LH && _brandName) {
+      LH = 96; setFill(col.white); doc.rect(0,0,PW,LH,'F');
+      doc.setFont('helvetica','bold'); doc.setFontSize(23); setTxt(col.navy);
+      doc.text(_brandName.toUpperCase(), PW/2, 54, {align:'center', charSpace:1.8});
+    }
+    if (LH) {
+      setFill(col.gold); doc.rect(0,0,PW,4,'F');
+      setFill(col.gold); doc.rect(PW/2-40, LH-17, 80, 2, 'F');
+    }
+
+    // Band
+    var HB = LH + 96;
+    setFill(col.navy); doc.rect(0, LH, PW, 96, 'F');
+    doc.setFont('helvetica','bold'); doc.setFontSize(22); setTxt(col.white);
+    doc.text('ADD-ON QUOTE', PW/2, LH+36, {align:'center'});
+    doc.setFont('helvetica','normal'); doc.setFontSize(9); setTxt('#d8dce2');
+    doc.text(quoteId + '   \u00B7   ' + dateStr, PW/2, LH+51, {align:'center', charSpace:0.6});
+    doc.setFontSize(10); setTxt(col.onDark);
+    doc.text('Existing building: ' + String(b.dims || a.dims || ''), PW/2, LH+74, {align:'center'});
+
+    // Customer
+    var custName = (document.getElementById('st_name')||{}).value || 'Customer';
+    var custPhone = (document.getElementById('st_phone')||{}).value || '';
+    var CSH = 40;
+    setFill('#f0ede6'); doc.rect(0, HB, PW, CSH, 'F');
+    setDraw(col.gold); doc.setLineWidth(2); doc.line(0, HB, PW, HB);
+    doc.setFont('helvetica','bold'); doc.setFontSize(12); setTxt(col.navy);
+    doc.text(custName, MG, HB + (custPhone ? 18 : 25));
+    if (custPhone) { doc.setFont('helvetica','normal'); doc.setFontSize(9); setTxt(col.muted);
+      doc.text(custPhone, MG, HB + 30); }
+
+    var y = HB + CSH + 26;
+    doc.setFont('helvetica','normal'); doc.setFontSize(11); setTxt(col.text);
+    y = (function(){
+      var intro = 'Thank you for the opportunity to quote the following work on your existing building.';
+      var ls = doc.splitTextToSize(intro, PW - MG*2);
+      doc.text(ls, MG, y); return y + ls.length*14 + 10;
+    })();
+
+    // Scope
+    doc.setFont('helvetica','bold'); doc.setFontSize(9); setTxt(col.navy);
+    doc.text('SCOPE OF WORK', MG, y, {charSpace:1}); y += 6;
+    setDraw(col.gold); doc.setLineWidth(1.5); doc.line(MG, y, PW-MG, y); y += 16;
+    doc.setFont('helvetica','normal'); doc.setFontSize(10); setTxt(col.text);
+    CMP._addOnScope(i, j).forEach(function(t){
+      var ls = doc.splitTextToSize(t, PW - MG*2 - 16);
+      setFill(col.gold); doc.circle(MG + 3, y - 3, 2, 'F');
+      doc.text(ls, MG + 14, y); y += ls.length*13 + 6;
+    });
+    var _notes = (document.getElementById('cmpNotes')||{}).value || '';
+    if (_notes.trim()) {
+      y += 6; doc.setFont('helvetica','italic'); doc.setFontSize(10); setTxt(col.muted);
+      var nl = doc.splitTextToSize(_notes.trim(), PW - MG*2);
+      doc.text(nl, MG, y); y += nl.length*13 + 4;
+    }
+
+    // Price
+    y += 14;
+    doc.setFont('helvetica','bold'); doc.setFontSize(9); setTxt(col.navy);
+    doc.text('PRICE', MG, y, {charSpace:1}); y += 6;
+    setDraw(col.gold); doc.setLineWidth(1.5); doc.line(MG, y, PW-MG, y); y += 18;
+    function row(lbl, val, strong){
+      doc.setFont('helvetica', strong ? 'bold' : 'normal');
+      doc.setFontSize(strong ? 13 : 10.5);
+      setTxt(strong ? col.navy : col.text);
+      doc.text(lbl, MG, y);
+      doc.text(val, PW - MG, y, {align:'right'});
+      y += strong ? 20 : 17;
+    }
+    row('Material', money(p.material + p.mft));
+    row('Sales tax' + (p.farm ? ' (farm exempt)' : ''), money(p.tax));
+    row('Labor', money(p.labor));
+    y += 2; setDraw('#cccccc'); doc.setLineWidth(0.8); doc.line(MG, y, PW-MG, y); y += 18;
+    row('Add-on total', money(p.total), true);
+
+    y += 10;
+    doc.setFont('helvetica','normal'); doc.setFontSize(9); setTxt(col.muted);
+    doc.text('Delivery is not included in the above.', MG, y); y += 22;
+
+    // Salesman block
+    var cu = window.currentUser || {};
+    doc.setFont('helvetica','bold'); doc.setFontSize(10); setTxt(col.navy);
+    doc.text(cu.fullName || cu.username || '', MG, y); y += 13;
+    doc.setFont('helvetica','normal'); doc.setFontSize(9); setTxt(col.muted);
+    [cu.phone, cu.email].filter(Boolean).forEach(function(t){ doc.text(t, MG, y); y += 12; });
+
+    doc.save('addon_quote_' + String(b.dims || '').replace(/[^0-9a-zA-Z]+/g,'') + '.pdf');
   };
 
   CMP.addOnCSV = function(i, j) {
