@@ -6412,7 +6412,19 @@ window.SauceAddOn = (function(){
   // between the two buildings would undercharge by exactly their value. Only
   // what ships is billed. Markup and tax follow the quote: markup on material,
   // tax on raw material before markup, nothing when farm tax exempt.
-  function price(split, labor){
+  // Delivery is a trip charge off the mileage to the job, not something that
+  // scales with how much is on the truck, so an add-on load bills the same as
+  // any other run to that address.
+  function defaultShipping(){
+    try {
+      var s = window.SauceLabor && window.SauceLabor.calcShipping
+            ? window.SauceLabor.calcShipping() : null;
+      return s ? { amount:s.amount || 0, label:s.label || '', miles:s.miles || 0 }
+               : { amount:0, label:'', miles:0 };
+    } catch(e) { return { amount:0, label:'', miles:0 }; }
+  }
+
+  function price(split, labor, ship){
     if (!split) return null;
     var mat = 0, priced = 0;
     split.ship.forEach(function(it){
@@ -6435,12 +6447,16 @@ window.SauceAddOn = (function(){
     var tax = farm ? 0 : mat * rate;
 
     var lab = Math.max(0, parseFloat(labor) || 0);
+    var sd  = defaultShipping();
+    var shp = (ship == null) ? sd.amount : Math.max(0, parseFloat(ship) || 0);
     return { material:mat, mftPct:mftPct, mft:mft, tax:tax, taxRate:rate, farm:farm,
-             labor:lab, total:mat + mft + tax + lab,
+             labor:lab, shipping:shp, shipMiles:sd.miles, shipLabel:sd.label,
+             total:mat + mft + tax + lab + shp,
              haveTable:haveTable, priced:priced, lines:split.ship.length };
   }
 
-  return { tally:tally, diff:diff, between:between, itemsFor:itemsFor, price:price };
+  return { tally:tally, diff:diff, between:between, itemsFor:itemsFor,
+           price:price, defaultShipping:defaultShipping };
 })();
 
 function buildWallGrid(){
@@ -30834,7 +30850,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M264-1209';
+window.SAUCE_BUILD = 'M265-1209';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -74352,6 +74368,7 @@ document.addEventListener('DOMContentLoaded', function(){ populateColorDropdowns
         return Math.max(0, (tb[k].labor || 0) - (ta[k].labor || 0));
       }
       r._labor = (r._labor != null) ? r._labor : laborGuess();
+      r._ship  = (r._ship  != null) ? r._ship  : window.SauceAddOn.defaultShipping().amount;
       if (r.ship.length) {
         h += '<div class="cmp-addon-h">Ships to the job \u2014 ' + r.ship.length + ' lines</div>'
            + '<table class="cmp-addon-t">' + rows(r.ship) + '</table>';
@@ -74389,7 +74406,7 @@ document.addEventListener('DOMContentLoaded', function(){ populateColorDropdowns
   CMP._addOnPriceHtml = function(i, j) {
     var r = CMP._addOn[i + '_' + j];
     if (!r) return '';
-    var p = window.SauceAddOn.price(r, r._labor);
+    var p = window.SauceAddOn.price(r, r._labor, r._ship);
     if (!p) return '';
     function m(v){ return '$' + (Math.round(v)).toLocaleString('en-US'); }
     if (!p.haveTable || (p.material === 0 && p.lines > 0)) {
@@ -74408,29 +74425,37 @@ document.addEventListener('DOMContentLoaded', function(){ populateColorDropdowns
       : ' <span class="len">' + (Math.round(p.taxRate * 10000) / 100) + '%</span>')
       + '</td><td>' + m(p.tax) + '</td></tr>';
     h += '<tr><td>Labor <input class="cmp-addon-lab" type="number" min="0" step="50" value="'
-      + Math.round(p.labor) + '" oninput="window._CompareEngine.setAddOnLabor(' + i + ',' + j
-      + ',this.value)"></td><td>' + m(p.labor) + '</td></tr>';
-    h += '<tr class="tot"><td>Add-on total</td><td>' + m(p.total) + '</td></tr>';
-    h += '</table><div class="cmp-addon-note" style="margin-top:6px;">Delivery is not included '
-       + '\u2014 add freight on the quote.</div>';
+      + Math.round(p.labor) + '" oninput="window._CompareEngine.setAddOnMoney(' + i + ',' + j
+      + ',\'_labor\',this.value)"></td><td class="v-labor">' + m(p.labor) + '</td></tr>';
+    h += '<tr><td>Delivery <input class="cmp-addon-lab" type="number" min="0" step="25" value="'
+      + Math.round(p.shipping) + '" oninput="window._CompareEngine.setAddOnMoney(' + i + ',' + j
+      + ',\'_ship\',this.value)">'
+      + (p.shipMiles ? ' <span class="len">' + p.shipMiles + ' mi</span>' : '')
+      + '</td><td class="v-ship">' + m(p.shipping) + '</td></tr>';
+    h += '<tr class="tot"><td>Add-on total</td><td class="v-total">' + m(p.total) + '</td></tr>';
+    h += '</table>';
+    if (!p.shipMiles) {
+      h += '<div class="cmp-addon-note" style="margin-top:6px;">No mileage on this quote, so '
+         + 'delivery came through at zero \u2014 set the job address on the quote form, or type '
+         + 'the freight in above.</div>';
+    }
     return h;
   };
 
-  CMP.setAddOnLabor = function(i, j, v) {
+  CMP.setAddOnMoney = function(i, j, field, v) {
     var r = CMP._addOn[i + '_' + j];
     if (!r) return;
-    r._labor = Math.max(0, parseFloat(v) || 0);
+    r[field] = Math.max(0, parseFloat(v) || 0);
     var out = document.getElementById('cmpAddOn' + i + '_' + j);
     if (!out) return;
-    // Repaint only the money column so the field keeps focus while typing.
-    var p = window.SauceAddOn.price(r, r._labor);
-    var t = out.querySelector('.cmp-addon-p');
-    if (!t || !p) return;
-    var cells = t.querySelectorAll('tr td:last-child');
-    if (cells.length >= 2) {
-      cells[cells.length - 2].textContent = '$' + Math.round(p.labor).toLocaleString('en-US');
-      cells[cells.length - 1].textContent = '$' + Math.round(p.total).toLocaleString('en-US');
+    // Repaint the money cells by name so the field being typed in keeps focus.
+    var p = window.SauceAddOn.price(r, r._labor, r._ship);
+    if (!p) return;
+    function put(cls, val){
+      var el = out.querySelector('.' + cls);
+      if (el) el.textContent = '$' + Math.round(val).toLocaleString('en-US');
     }
+    put('v-labor', p.labor); put('v-ship', p.shipping); put('v-total', p.total);
   };
 
   // Plain-language scope. The comparison phrasing ("Enclosure: Open -> Enclosed")
@@ -74479,7 +74504,7 @@ document.addEventListener('DOMContentLoaded', function(){ populateColorDropdowns
   CMP.addOnQuotePDF = function(i, j) {
     var r = CMP._addOn[i + '_' + j];
     if (!r) { alert('Open the materials list for these two options first.'); return; }
-    var p = window.SauceAddOn.price(r, r._labor);
+    var p = window.SauceAddOn.price(r, r._labor, r._ship);
     if (!p || !p.haveTable) { alert('Material prices have not loaded, so this cannot be quoted yet.'); return; }
 
     var J = window.jspdf && window.jspdf.jsPDF;
@@ -74587,12 +74612,10 @@ document.addEventListener('DOMContentLoaded', function(){ populateColorDropdowns
     row('Material', money(p.material + p.mft));
     row('Sales tax' + (p.farm ? ' (farm exempt)' : ''), money(p.tax));
     row('Labor', money(p.labor));
+    if (p.shipping > 0) row('Delivery', money(p.shipping));
     y += 2; setDraw('#cccccc'); doc.setLineWidth(0.8); doc.line(MG, y, PW-MG, y); y += 18;
     row('Add-on total', money(p.total), true);
-
-    y += 10;
-    doc.setFont('helvetica','normal'); doc.setFontSize(9); setTxt(col.muted);
-    doc.text('Delivery is not included in the above.', MG, y); y += 22;
+    y += 12;
 
     // Salesman block
     var cu = window.currentUser || {};
@@ -74627,7 +74650,7 @@ document.addEventListener('DOMContentLoaded', function(){ populateColorDropdowns
         L.push([esc2(it.sku), esc2(it.description), (Math.round(it.quantity*100)/100), esc2(it.detail)].join(','));
       });
     }
-    var pr = window.SauceAddOn.price(r, r._labor);
+    var pr = window.SauceAddOn.price(r, r._labor, r._ship);
     if (pr && pr.haveTable) {
       L.push('');
       L.push('PRICE');
@@ -74635,8 +74658,8 @@ document.addEventListener('DOMContentLoaded', function(){ populateColorDropdowns
       if (pr.mftPct) L.push('Material markup ' + pr.mftPct + '%,' + pr.mft.toFixed(2));
       L.push('Sales tax' + (pr.farm ? ' (farm exempt)' : ''), pr.tax.toFixed(2));
       L.push('Labor,' + pr.labor.toFixed(2));
+      L.push('Delivery' + (pr.shipMiles ? ' (' + pr.shipMiles + ' mi)' : '') + ',' + pr.shipping.toFixed(2));
       L.push('Add-on total,' + pr.total.toFixed(2));
-      L.push('Delivery not included');
     }
     var blob = new Blob([L.join('\n')], { type:'text/csv' });
     var url = URL.createObjectURL(blob);
