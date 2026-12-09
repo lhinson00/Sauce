@@ -3124,10 +3124,40 @@ window.BUILD_GUIDE = window.BUILD_GUIDE || {
   function wpos(o){ var p = new THREE.Vector3(); o.getWorldPosition(p); return p; }
   function sortBy(arr, f){ return arr.slice().sort(function(a,b){ return f(a) - f(b); }); }
 
+  // Posts on top means the concrete goes in first and the posts land on
+  // brackets anchored to it - the opposite order from an in-ground job.
+  // Read it off the model rather than the control. An in-ground post is buried
+  // well below grade; a post on a bracket starts at the slab. That holds in the
+  // shared customer link too, where the salesman's control is not in the page.
+  function mainOnTop(){
+    var all = meshesOf('mainPosts').concat(meshesOf('posts'));
+    if (!all.length) {
+      try { return (document.getElementById('st_postsOnTop') || {}).value === 'Yes'; } catch(e) { return false; }
+    }
+    var lowest = 1e9;
+    all.forEach(function(o){ var bb = bboxOf(o); if (bb.min.y < lowest) lowest = bb.min.y; });
+    return lowest > -0.05;
+  }
+  function anyShedOnTop(){
+    return (window._shedConfigs || []).some(function(sc){ return sc && sc.postsOnTop === true; });
+  }
+  // With posts on top the post group also carries the brackets. They sit at the
+  // base and are short, so they separate cleanly by height.
+  function splitPostsBrackets(){
+    var all = meshesOf('mainPosts').concat(meshesOf('posts'));
+    var brackets = [], posts = [];
+    all.forEach(function(o){
+      var bb = bboxOf(o);
+      if (bb.max.y <= 0.14 && (bb.max.y - bb.min.y) <= 0.14) brackets.push(o);
+      else posts.push(o);
+    });
+    return { brackets:brackets, posts:posts };
+  }
+
   // Split the posts the way a crew sets them: corners, then each eave run,
   // then the gable ends.
-  function postGroups(){
-    var all = meshesOf('mainPosts').concat(meshesOf('posts'));
+  function postGroups(only){
+    var all = only || meshesOf('mainPosts').concat(meshesOf('posts'));
     if (!all.length) return [];
     var P = all.map(function(o){ var p = wpos(o); return { o:o, x:p.x, z:p.z }; });
     var xs = P.map(function(r){ return r.x; }), zs = P.map(function(r){ return r.z; });
@@ -3254,19 +3284,52 @@ window.BUILD_GUIDE = window.BUILD_GUIDE || {
              meshes:[], blueprint:true, cam:{th:0.8,ph:0.34,di:1.5}, re:null, secs:2.6 });
     }
 
-    step({ title:'Post holes dug', sub:'One per post, to the depth on the plan.',
-           meshes:[], holes:true, cam:{th:0.9,ph:0.30,di:1.35},
-           re:/footing pad|sackcrete/i, secs:3.0 });
+    var onTop = mainOnTop(), shedOnTop = anyShedOnTop();
+    var PB = onTop ? splitPostsBrackets() : null;
 
-    postGroups().forEach(function(g){
-      step({ title:g.name, sub:'Plumb each post and brace it before moving on.',
-             meshes:g.meshes, cam:g.cam, drop:0.9,
-             re:g.re || /post/i, secs:3.2 });
-    });
+    if (onTop) {
+      // Concrete first on an on-top job: footers, then the floor, then the
+      // brackets are anchored and the posts land on them.
+      step({ title:'Footings formed and poured',
+             sub:'Footer under every post location, sized and poured to the plan.',
+             meshes:[], footer:true, cam:{th:0.9,ph:0.34,di:1.3},
+             re:/concrete|footing/i, reNot:/sackcrete/i, secs:3.2 });
 
-    step({ title:'Posts set in concrete', sub:'Footing pad under each post, then backfilled with concrete.',
-           meshes:[], conc:true, cam:{th:0.9,ph:0.34,di:1.3},
-           re:/sackcrete|footing pad/i, secs:3.0 });
+      var _slabEarly = meshesOf('slab');
+      if (_slabEarly.length) {
+        step({ title:'Concrete floor poured',
+               sub:'Floor poured over the footers and left to cure before anything is set.',
+               meshes:_slabEarly, cam:{th:0.9,ph:0.40,di:1.15},
+               re:/concrete/i, reNot:/sackcrete/i, secs:3.4 });
+      }
+
+      if (PB.brackets.length) {
+        step({ title:'Post brackets anchored',
+               sub:'Brackets laid out off the lines and anchored into the cured slab.',
+               meshes:PB.brackets, cam:{th:0.9,ph:0.30,di:1.2}, drop:0.25,
+               re:/post bracket|anchor/i, secs:3.2 });
+      }
+
+      postGroups(PB.posts).forEach(function(g){
+        step({ title:g.name, sub:'Drop into the bracket, plumb it and brace before moving on.',
+               meshes:g.meshes, cam:g.cam, drop:0.9,
+               re:g.re || /post/i, secs:3.2 });
+      });
+    } else {
+      step({ title:'Post holes dug', sub:'One per post, to the depth on the plan.',
+             meshes:[], holes:true, cam:{th:0.9,ph:0.30,di:1.35},
+             re:/footing pad|sackcrete/i, secs:3.0 });
+
+      postGroups().forEach(function(g){
+        step({ title:g.name, sub:'Plumb each post and brace it before moving on.',
+               meshes:g.meshes, cam:g.cam, drop:0.9,
+               re:g.re || /post/i, secs:3.2 });
+      });
+
+      step({ title:'Posts set in concrete', sub:'Footing pad under each post, then backfilled with concrete.',
+             meshes:[], conc:true, cam:{th:0.9,ph:0.34,di:1.3},
+             re:/sackcrete|footing pad/i, secs:3.0 });
+    }
 
     var _fr = framingSplit();
     // Steel trusses bear on the posts, so a steel job has no eave headers -
@@ -3327,13 +3390,15 @@ window.BUILD_GUIDE = window.BUILD_GUIDE || {
            re:/door|window/i, secs:3.2 });
 
     var sm = meshesOf('shed').concat(meshesOf('loft'), meshesOf('interior'), meshesOf('redIron'));
-    if (sm.length) step({ title:'Side sheds and interior', sub:'Lean-to framing, then its roof.',
+    if (sm.length) step({ title:'Side sheds and interior',
+           sub: shedOnTop ? 'Shed posts land on brackets anchored to the concrete, then the roof.'
+                          : 'Lean-to framing, then its roof.',
            meshes:sm, cam:{th:1.6,ph:0.26,di:1.4}, drop:0.7,
            re:/shed|lean|loft/i, secs:3.4 });
 
     // On an in-ground post building the floor goes in last, once the shell is
     // up and the crew can work from the inside out.
-    var _slab = meshesOf('slab');
+    var _slab = onTop ? [] : meshesOf('slab');
     if (_slab.length) {
       step({ title:'Concrete floor poured', sub:'Shell closed in first, then the floor, working from the inside out.',
              meshes:_slab, cam:{th:0.9,ph:0.40,di:1.15},
@@ -3390,6 +3455,7 @@ window.BUILD_GUIDE = window.BUILD_GUIDE || {
     var cm = new T.MeshBasicMaterial({ color:C().concColor });
     var hg = new T.CylinderGeometry(0.075,0.075,0.50,10);
     var cg = new T.CylinderGeometry(0.115,0.115,0.14,12);
+    var fg = new T.BoxGeometry(0.24,0.10,0.24);
     var seen = [];
     ['mainPosts','posts'].forEach(function(k){
       var src = d.grps[k]; if (!src) return;
@@ -3398,6 +3464,7 @@ window.BUILD_GUIDE = window.BUILD_GUIDE || {
         if (seen.indexOf(key) >= 0) return; seen.push(key);
         var h = new T.Mesh(hg,hm); h.position.set(p.x,-0.25,p.z); h.visible=false; h.__bg='hole'; g.add(h);
         var c = new T.Mesh(cg,cm); c.position.set(p.x,-0.07,p.z); c.visible=false; c.__bg='conc'; g.add(c);
+        var f = new T.Mesh(fg,cm); f.position.set(p.x,-0.05,p.z); f.visible=false; f.__bg='footer'; g.add(f);
       });
     });
     d.scene.add(g); _temp = g;
@@ -3453,13 +3520,19 @@ window.BUILD_GUIDE = window.BUILD_GUIDE || {
       });
     }
 
-    var hs = tempOf('hole'), cs = tempOf('conc');
-    var holesOn = false, concOn = false;
-    for (var i = 0; i <= idx; i++) { if (steps[i].holes) holesOn = true; if (steps[i].conc) concOn = true; }
-    var hp = steps[idx].holes ? p : (holesOn ? 1 : 0);
-    var cp = steps[idx].conc  ? p : (concOn  ? 1 : 0);
+    var hs = tempOf('hole'), cs = tempOf('conc'), fs2 = tempOf('footer');
+    var holesOn = false, concOn = false, footOn = false;
+    for (var i = 0; i <= idx; i++) {
+      if (steps[i].holes)  holesOn = true;
+      if (steps[i].conc)   concOn  = true;
+      if (steps[i].footer) footOn  = true;
+    }
+    var hp = steps[idx].holes  ? p : (holesOn ? 1 : 0);
+    var cp = steps[idx].conc   ? p : (concOn  ? 1 : 0);
+    var fp = steps[idx].footer ? p : (footOn  ? 1 : 0);
     hs.forEach(function(o,k){ o.visible = holesOn && k < Math.round(hs.length*hp); });
     cs.forEach(function(o,k){ o.visible = concOn  && k < Math.round(cs.length*cp); });
+    fs2.forEach(function(o,k){ o.visible = footOn && k < Math.round(fs2.length*fp); });
   }
   function _posOf(m){ return (_posMap && _posMap.get(m)) || m.position; }
 
@@ -30293,7 +30366,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M239-1209';
+window.SAUCE_BUILD = 'M240-1209';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
