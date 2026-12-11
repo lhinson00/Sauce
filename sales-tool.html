@@ -5016,6 +5016,11 @@ function updateStripFromLocalCalc() {
   if (window._shedOnlyMode) {
     // Use combined shed sqft for concrete
     sqft = (window._shedConfigs||[]).reduce(function(s, sc){ return s + shedConcreteSqft(sc, Q); }, 0);
+  } else {
+    // A pad poured inside the building rather than the whole floor. Only the
+    // concrete follows it; ESD below keeps using the real footprint.
+    var _mcp = window._mainConcPad && window._mainConcPad();
+    if (_mcp) sqft = _mcp.w * _mcp.l;
   }
 
   var allEnclosed = WALLS.length > 0 && WALLS.every(function(w){ return w.encl === 'enclosed' || w.encl === 'partial'; });
@@ -9102,9 +9107,55 @@ function setShedWindow(shedId, idx, prop, val) {
 }
 
 
+// A customer who only wants a pad inside a side shed - a 16x16 under the
+// workbench, say - is not buying the whole floor. When a pad is set it is the
+// concrete: it prices, it renders, and it replaces the shed footprint wherever
+// that footprint is asked for.
+//   padW   depth, out from the building wall   (same axis as the shed's own w)
+//   padL   along the shed run                  (same axis as the shed's own l)
+//   padOff shift along the run from centre, ft
+//   padOut shift across the depth from centre, ft (+ is away from the building)
+//   padW  across the building width   padL  along the building length
+//   padOff shift along the length, ft   padOut shift across the width, ft
+window._mainConcPad = function() {
+  try {
+    var o = (window._lastConcreteOpts || {}).main;
+    if (!o || !o.padOn) return null;
+    var pw = parseFloat(o.padW) || 0, pl = parseFloat(o.padL) || 0;
+    if (pw <= 0 || pl <= 0) return null;
+    return { w:pw, l:pl, off:(parseFloat(o.padOff)||0), out:(parseFloat(o.padOut)||0) };
+  } catch(e) { return null; }
+};
+// The main building's concrete footprint: the pad when there is one, the whole
+// floor otherwise. Site prep (ESD) still works off the real footprint.
+window.mainConcreteSqft = function(Q) {
+  Q = Q || window._Q || {};
+  var p = window._mainConcPad();
+  if (p) return p.w * p.l;
+  var a = (Q.w || 0) * (Q.l || 0);
+  if (window._stepSection && window._stepSection.active) a += (Q.w||0) * window._stepSection.length;
+  return a;
+};
+
+window._shedConcPad = function(sc) {
+  if (!sc) return null;
+  try {
+    var arr = window._shedConfigs || [];
+    var i = arr.indexOf(sc);
+    if (i < 0) i = (sc.idx != null ? sc.idx : 0);
+    var o = ((window._lastConcreteOpts || {}).sheds || [])[i];
+    if (!o || !o.padOn) return null;
+    var pw = parseFloat(o.padW) || 0, pl = parseFloat(o.padL) || 0;
+    if (pw <= 0 || pl <= 0) return null;
+    return { w:pw, l:pl, off:(parseFloat(o.padOff)||0), out:(parseFloat(o.padOut)||0) };
+  } catch(e) { return null; }
+};
+
 // Returns the true concrete footprint (sqft) for any shed type
 function shedConcreteSqft(sc, Q) {
   if (!sc || !sc.w || !sc.l) return 0;
+  var _pad = window._shedConcPad(sc);
+  if (_pad) return _pad.w * _pad.l;
   var w = sc.w, l = sc.l;
   if (sc.type === 'wrap4') {
     // FULL WRAP-AROUND: porch rings the entire building at uniform depth w.
@@ -16600,7 +16651,13 @@ function applyVoiceQuote(parsed, overlay) {
 
         // Main building slab
         if (concreteOn && conAreas.main) {
-            addSlab(new THREE.BoxGeometry(sw + .04, .04, sl + .04), 0, .02, 0);
+            var _mp = window._mainConcPad && window._mainConcPad();
+            if (_mp) {
+                addSlab(new THREE.BoxGeometry(_mp.w * Sc, .042, _mp.l * Sc),
+                        _mp.out * Sc, .021, _mp.off * Sc);
+            } else {
+                addSlab(new THREE.BoxGeometry(sw + .04, .04, sl + .04), 0, .02, 0);
+            }
         }
 
         // Concrete APRONS / sidewalks — placed slabs on the ground. Each apron sits against a
@@ -16671,6 +16728,19 @@ function applyVoiceQuote(parsed, overlay) {
                 addSlab(new THREE.BoxGeometry(sw+.02, .04, ssw+.02), 0, .02, -sl/2 - ssw/2);
                 addSlab(new THREE.BoxGeometry(sw+.02, .04, ssw+.02), 0, .02,  sl/2 + ssw/2);
                 return; // done with wrap4 slab
+            }
+
+            // A pad poured inside the shed rather than the whole floor.
+            var _pad = window._shedConcPad && window._shedConcPad(sc);
+            if (_pad) {
+                var _pwS = _pad.w * Sc, _plS = _pad.l * Sc;
+                var _along = slabOff + _pad.off * Sc;
+                var _ctrOut = _pad.out * Sc;
+                if (sc.wall === 'left')       addSlab(new THREE.BoxGeometry(_pwS, .042, _plS), -sw/2 - ssw/2 - _ctrOut, .021, _along);
+                else if (sc.wall === 'right') addSlab(new THREE.BoxGeometry(_pwS, .042, _plS),  sw/2 + ssw/2 + _ctrOut, .021, _along);
+                else if (sc.wall === 'front') addSlab(new THREE.BoxGeometry(_plS, .042, _pwS), _along, .021, -sl/2 - ssw/2 - _ctrOut);
+                else                          addSlab(new THREE.BoxGeometry(_plS, .042, _pwS), _along, .021,  sl/2 + ssw/2 + _ctrOut);
+                return;
             }
 
             let geo = new THREE.BoxGeometry(ssw + .02, .04, slabL + .02);
@@ -27757,7 +27827,7 @@ async function generateQuotePDF() {
       // Printed once under the Concrete heading, not against every pour.
       var _cInc = '';
       try { _cInc = (window.concreteIncludes && window.concreteIncludes()) || ''; } catch(e) {}
-      var _mainSqftPdf = (Q2.w||0)*(Q2.l||0);
+      var _mainSqftPdf = Math.round(window.mainConcreteSqft(Q2));
       concrRow(co3.main, 'Main Building (' + _mainSqftPdf + ' sqft)');
       (co3.sheds||[]).forEach(function(s,i){
         var _sc3 = (window._shedConfigs||[])[i];
@@ -30850,7 +30920,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M266-1209';
+window.SAUCE_BUILD = 'M268-1211';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -34771,7 +34841,7 @@ function buildSpecText() {
       if (opts.stamped)    cd += '  |  Stamped';
       row(label, cd);
     }
-    var _mainSqftEm = (Q2.w||0)*(Q2.l||0);
+    var _mainSqftEm = Math.round(window.mainConcreteSqft(Q2));
     concreteRow(co2.main, 'Main Building (' + _mainSqftEm + ' sqft)');
     (co2.sheds||[]).forEach(function(s,i){
       var _scE = (window._shedConfigs||[])[i];
@@ -62957,6 +63027,26 @@ window.openConcreteModal = function(forcedType) {
   }
 
   var mainUI = buildMainConcreteUI(saved.main, recalc);
+  // Same partial-pour control on the main building: a shop floor poured in one
+  // corner of an otherwise dirt-floor barn is the same job as a pad in a shed.
+  (function(){
+    var _Qm = window._Q || {};
+    addPadRow(mainUI, { w:_Qm.w||0, l:_Qm.l||0 }, saved.main, recalc, {
+      noun:'main',
+      depthLbl:'Width ft',
+      outLbl:'Shift across',
+      depthTip:'Across the building width. The building is ' + (_Qm.w||0) + "' wide.",
+      lenTip:'Along the building length. The building is ' + (_Qm.l||0) + "' long.",
+      offTip:'Feet along the length from centred. 0 = centred, negative = toward the front gable.',
+      outTip:'Feet across the width from centred. 0 = centred, negative = toward the left eave.',
+      fullFn:function(){
+        var q = window._Q || {};
+        var a = (q.w||0)*(q.l||0);
+        if (window._stepSection && window._stepSection.active) a += (q.w||0)*window._stepSection.length;
+        return a;
+      }
+    });
+  })();
   panel.appendChild(mainUI);
 
   // Shed sections
@@ -63112,9 +63202,113 @@ window.openConcreteModal = function(forcedType) {
       shedUI = buildOptsUI(label, shedSqft, shedSaved, recalc);
     }
     shedUI._idx = idx;
+    // Pour only part of the shed. Off by default, so nothing changes for a shed
+    // that gets a full floor; switch it on and the pad is what prices and what
+    // shows on the model.
+    if (!sc.postsOnTop) addPadRow(shedUI, sc, shedSaved, recalc);
     panel.appendChild(shedUI);
     shedUIs.push(shedUI);
   });
+
+  // ── PARTIAL PAD INSIDE A SIDE SHED ─────────────────────────────────────────
+  function addPadRow(shedUI, sc, savedShed, recalc, meta) {
+    meta = meta || {};
+    var _noun     = meta.noun     || 'shed';
+    var _depthLbl = meta.depthLbl || 'Depth ft';
+    var _depthTip = meta.depthTip || ('Out from the building wall. The shed itself is ' + (sc.w||0) + "' deep.");
+    var _lenTip   = meta.lenTip   || ('Along the shed run. The shed itself is ' + (sc.l||0) + "' long.");
+    var _offTip   = meta.offTip   || 'Feet along the shed from centred. 0 = centred, negative = toward the front/left end.';
+    var _outTip   = meta.outTip   || 'Feet across the depth from centred. 0 = centred, negative = toward the building, positive = toward the open side.';
+    var _fullFn   = meta.fullFn   || function(){ return shedConcreteSqftRaw(sc); };
+    var row = document.createElement('div');
+    row.style.cssText = 'margin:6px 0 2px;padding:8px 10px;border-radius:9px;'
+      + 'border:1px solid rgba(var(--gold-rgb),.22);background:rgba(var(--gold-rgb),.05);';
+
+    var head = document.createElement('label');
+    head.style.cssText = 'display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12px;font-weight:800;color:var(--gold);';
+    var cb = document.createElement('input');
+    cb.type = 'checkbox'; cb.checked = !!(savedShed && savedShed.padOn);
+    cb.style.accentColor = 'var(--gold)';
+    head.appendChild(cb);
+    var ht = document.createElement('span');
+    ht.textContent = 'Pour a pad only, not the whole ' + (_noun === 'main' ? 'building floor' : 'floor');
+    head.appendChild(ht);
+    row.appendChild(head);
+
+    var body = document.createElement('div');
+    body.style.cssText = 'display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:7px;';
+
+    function fld(lbl, val, step, title) {
+      var w = document.createElement('div');
+      var l = document.createElement('div');
+      l.textContent = lbl;
+      l.style.cssText = 'font-size:9px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;color:var(--muted);margin-bottom:3px;';
+      var i = document.createElement('input');
+      i.type = 'number'; i.step = step || 1; i.value = (val == null ? '' : val);
+      if (title) i.title = title;
+      i.style.cssText = 'width:100%;box-sizing:border-box;padding:6px 7px;border-radius:7px;'
+        + 'border:1.5px solid rgba(var(--gold-rgb),.35);background:rgba(var(--gold-rgb),.06);'
+        + 'color:var(--gold);font-size:13px;font-weight:800;font-family:Outfit,sans-serif;outline:none;';
+      i.oninput = recalc;
+      w.appendChild(l); w.appendChild(i);
+      body.appendChild(w);
+      return i;
+    }
+    var wIn = fld(_depthLbl, savedShed && savedShed.padW, 1, _depthTip);
+    var lIn = fld('Length ft', savedShed && savedShed.padL, 1, _lenTip);
+    var oIn = fld('Shift along', (savedShed && savedShed.padOff) || 0, 1, _offTip);
+    var uIn = fld(meta.outLbl || 'Shift out', (savedShed && savedShed.padOut) || 0, 1, _outTip);
+    row.appendChild(body);
+
+    var note = document.createElement('div');
+    note.style.cssText = 'font-size:10px;color:var(--muted);margin-top:6px;line-height:1.45;';
+    row.appendChild(note);
+
+    function sync() {
+      var on = cb.checked;
+      body.style.display = on ? 'grid' : 'none';
+      note.style.display = on ? '' : 'none';
+      if (on) {
+        var a = (parseFloat(wIn.value)||0) * (parseFloat(lIn.value)||0);
+        note.textContent = a
+          ? a.toLocaleString('en-US') + ' sq ft poured, instead of the full '
+            + Math.round(_fullFn()).toLocaleString('en-US') + ' sq ft floor.'
+          : 'Enter the pad size.';
+      }
+    }
+    cb.onchange = function(){ sync(); recalc(); };
+    wIn.oninput = function(){ sync(); recalc(); };
+    lIn.oninput = function(){ sync(); recalc(); };
+    sync();
+
+    shedUI.appendChild(row);
+    // Fold the pad onto whatever the shed's own options already report.
+    var _inner = shedUI.getOpts;
+    shedUI.getOpts = function() {
+      var o = _inner ? _inner.apply(this, arguments) : null;
+      if (!o) return o;
+      o.padOn  = !!cb.checked;
+      o.padW   = parseFloat(wIn.value) || 0;
+      o.padL   = parseFloat(lIn.value) || 0;
+      o.padOff = parseFloat(oIn.value) || 0;
+      o.padOut = parseFloat(uIn.value) || 0;
+      return o;
+    };
+  }
+
+  // The shed's full floor area, ignoring any pad - what the pad is replacing.
+  function shedConcreteSqftRaw(sc) {
+    var save = null, had = false;
+    try {
+      var arr = window._shedConfigs || [];
+      var i = arr.indexOf(sc); if (i < 0) i = (sc.idx != null ? sc.idx : 0);
+      var o = ((window._lastConcreteOpts || {}).sheds || [])[i];
+      if (o && o.padOn) { save = o; had = true; o.padOn = false; }
+    } catch(e) {}
+    var v = shedConcreteSqft(sc, window._Q || {});
+    if (had && save) save.padOn = true;
+    return v;
+  }
 
   // ── MULTI-APRON UI ─────────────────────────────────────────────────────────
   var apronsSaved = saved.aprons || (saved.apron ? [saved.apron] : []);
