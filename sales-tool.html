@@ -5451,7 +5451,8 @@ function updateStripFromLocalCalc() {
     // itemized labor detail. Must NOT be re-added here or it double-counts.
     // Post Protectors labor — $10/post
     var postProtAdderAmt = 0;
-    if (!materialKit && !!(document.getElementById('st_postProtectors')||{}).checked && window.SauceMaterials && window.SauceMaterials.calcPostProtectors) {
+    var _noPosts = (v.forcedType === 'stud' || v.forcedType === 'metalBB');
+    if (!materialKit && !_noPosts && !!(document.getElementById('st_postProtectors')||{}).checked && window.SauceMaterials && window.SauceMaterials.calcPostProtectors) {
       window.SauceMaterials.calcPostProtectors(Q, WALLS, window._allDoors||[], shedCfgs).forEach(function(i){ postProtAdderAmt += (i.quantity||0) * (window.SauceRates ? window.SauceRates.v('labor.posts.protector') : 0); });
     }
     // 6/12 pitch labor, steel truss only. The per-truss MATERIAL upcharge lives
@@ -27063,6 +27064,7 @@ async function generateQuotePdfBlob(forcedPriceEntries) {
 }
 
 async function generateQuotePDF() {
+  window._pdfSumGaps = [];
   var Q = window._Q || {};
   var J = window.jspdf && window.jspdf.jsPDF;
   if (!J) { alert('PDF library not loaded. Please wait and try again.'); return; }
@@ -27553,6 +27555,10 @@ async function generateQuotePDF() {
 
   function priceBlock(entry, yPos) {
     var r = entry.r || {};
+    // Every figure printed in this block, kept so the column can be checked
+    // against its own total before the quote leaves. A breakout that does not
+    // add up went to a customer once; it does not get to happen quietly again.
+    var _printed = [];
     // Sub-label header
     setFill('#ece7dc'); doc.rect(MG, yPos, bodyW, 19, 'F');
     setFill(col.darkGold); doc.rect(MG, yPos, 4, 19, 'F');
@@ -27596,6 +27602,7 @@ async function generateQuotePDF() {
       doc.text(lineItems[li][0], MG+8, yPos+12);
       doc.setFont('helvetica','bold'); setTxt(col.navy);
       doc.text('$' + Math.round(n).toLocaleString('en-US'), MG+bodyW-8, yPos+12, {align:'right'});
+      _printed.push(n);
       yPos += 18; idx++;
     }
     // Promotion, on its own line, so the customer can see what came off rather
@@ -27606,10 +27613,21 @@ async function generateQuotePDF() {
       doc.setFont('helvetica','bold'); doc.setFontSize(9); setTxt(col.darkGold);
       doc.text(String(r.promoName || 'Promotion'), MG+8, yPos+12);
       doc.text('-$' + Math.round(_prAmt).toLocaleString('en-US'), MG+bodyW-8, yPos+12, {align:'right'});
+      _printed.push(-_prAmt);
       yPos += 18;
     }
     // Total row
     var totNum = parseFloat(String(r.total || r.totalCombined || 0).replace(/[^0-9.]/g,'')) || 0;
+    if (!_singleTotalPdf && !r.lumpSum && totNum > 0) {
+      var _lineSum = _printed.reduce(function(a, n){ return a + n; }, 0);
+      // A dollar of slack for the rounding on each printed line.
+      if (Math.abs(_lineSum - totNum) > 1) {
+        window._pdfSumGaps = window._pdfSumGaps || [];
+        window._pdfSumGaps.push({
+          label: entry.label, lines: _lineSum, total: totNum, gap: totNum - _lineSum
+        });
+      }
+    }
     var totStr = totNum > 0 ? '$' + Math.round(totNum).toLocaleString('en-US') : '$0';
     setFill(col.navy); doc.rect(MG, yPos, bodyW, 24, 'F');
     doc.setFont('helvetica','bold'); doc.setFontSize(10); setTxt(col.white);
@@ -28168,8 +28186,9 @@ async function generateQuotePDF() {
     if (cs2) ups2.push(['Cupola', cs2 + '" × ' + (cq2||'1')]);
     if (window.wpMode && window.wpMode() !== 'off')
       ups2.push([window.wpMode() === 'cypress' ? "Cypress Widow's Peak" : "Widow's Peak", 'Included']);
-    if (chk('st_postProtectors'))ups2.push(['Post Protectors', 'Included']);
-    if (chk('st_postWraps'))     ups2.push(['Post Wraps', 'Included']);
+    // Both of these dress a post. Neither belongs on a stud-frame quote.
+    if (!isStud && chk('st_postProtectors')) ups2.push(['Post Protectors', 'Included']);
+    if (!isStud && chk('st_postWraps'))      ups2.push(['Post Wraps', 'Included']);
     if (chk('st_barjoist')) {
       var bjT=val2('st_barjoistType'), bjQ=val2('st_barjoistQty');
       ups2.push(['Bar Joist', (bjT?bjT+' ':'') + (bjQ&&bjQ!=='0'?'× '+bjQ:'Included')]);
@@ -28355,6 +28374,26 @@ async function generateQuotePDF() {
   })();
 
   // ── OUTPUT — mobile-aware ──
+  // If any block failed to add up, the salesman hears about it now rather than
+  // the customer finding it later.
+  try {
+    var _gaps = window._pdfSumGaps || [];
+    if (_gaps.length) {
+      var _m = 'DO NOT SEND \u2014 this quote does not add up.\n\n';
+      _gaps.forEach(function(g){
+        _m += g.label + '\n'
+           +  '   lines add to  $' + Math.round(g.lines).toLocaleString('en-US') + '\n'
+           +  '   total says    $' + Math.round(g.total).toLocaleString('en-US') + '\n'
+           +  '   ' + (g.gap > 0 ? 'short by' : 'over by') + '      $'
+           +  Math.abs(Math.round(g.gap)).toLocaleString('en-US') + '\n\n';
+      });
+      _m += 'The PDF has still been produced so you can look at it, but send it '
+          + 'only once this is sorted.';
+      try { alert(_m); } catch(e) {}
+      try { console.warn('[QUOTE] breakout does not sum', _gaps); } catch(e) {}
+    }
+  } catch(e) {}
+
   var blob = doc.output('blob');
   var fileName = (custName.replace(/\s+/g,'_') + '_' + fileDimsToken + '_quote.pdf');
 
@@ -31204,7 +31243,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M272-1211';
+window.SAUCE_BUILD = 'M275-1211';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -35152,8 +35191,9 @@ function buildSpecText() {
   if (cupSize) ups.push('Cupola — ' + cupSize + '" x ' + (cupQty||'1'));
   if (window.wpMode && window.wpMode() !== 'off')
     ups.push(window.wpMode() === 'cypress' ? "Cypress Widow's Peak" : "Widow's Peak");
-  if (chk('st_postProtectors'))ups.push('Post Protectors');
-  if (chk('st_postWraps'))     ups.push('Post Wraps');
+  var _isStudUp = ((window._Q || {}).frameType === 'stud');
+  if (!_isStudUp && chk('st_postProtectors')) ups.push('Post Protectors');
+  if (!_isStudUp && chk('st_postWraps'))      ups.push('Post Wraps');
   if (chk('st_barjoist')) {
     var bjType = val2('st_barjoistType'), bjQty = val2('st_barjoistQty');
     ups.push('Bar Joist' + (bjType?' — '+bjType:'') + (bjQty&&bjQty!=='0'?' x '+bjQty:''));
@@ -52279,7 +52319,11 @@ window.SauceMaterials.calculate = function(forcedType) {
     SM.calcWidowsPeak(forcedType).forEach(function(item) { items.push(item); });
     SM.calcFinishedCeilingMetal(sfQ, sfShedCfgs).forEach(function(item) { items.push(item); });
     SM.calcRockWainscot(sfQ, WALLS, sfShedCfgs).forEach(function(item) { items.push(item); });
-    SM.calcPostProtectors(sfQ, WALLS, allDoors, sfShedCfgs).forEach(function(item) { items.push(item); });
+    // Post protectors wrap the base of a post. Stud frame and Metal B&B are
+    // built on 2x6 walls with no posts in them, so this list was carrying - and
+    // charging for - sixteen protectors with nothing to fit them to.
+    // Deliberately left out of this builder rather than gated, so it cannot be
+    // switched back on from the post-frame checkbox.
     SM.calcCraneFee(sfQ, 'stud').forEach(function(item) { items.push(item); });
 
     // ── INTERIOR WALLS (stud frame) ──
@@ -52389,7 +52433,7 @@ window.SauceMaterials.calculate = function(forcedType) {
     SM.calcWidowsPeak(forcedType).forEach(function(item) { items.push(item); });
     SM.calcFinishedCeilingMetal(bbQ, bbShedCfgs).forEach(function(item) { items.push(item); });
     SM.calcRockWainscot(bbQ, WALLS, bbShedCfgs).forEach(function(item) { items.push(item); });
-    SM.calcPostProtectors(bbQ, WALLS, allDoors, bbShedCfgs).forEach(function(item) { items.push(item); });
+    // No posts on a Metal B&B wall, so nothing to protect. See the stud builder.
     SM.calcCraneFee(bbQ, 'metalBB').forEach(function(item) { items.push(item); });
     items.push({ category:'Hardware', description:'Roofing Sealant', sku:'RS00', quantity:1, detail:'1 per quote' });
 
@@ -58135,7 +58179,13 @@ window.SauceLabor.calcExtras = function(Q, WALLS, shedCfgs, sf, buildingType) {
 
   // Post Protectors labor — $10 per protector
   var postProtOn = !!(document.getElementById('st_postProtectors')||{}).checked;
-  if (postProtOn && SM && SM.calcPostProtectors) {
+  var _ppNoPosts = false;
+  try {
+    var _ppFt = (typeof forcedType !== 'undefined') ? forcedType
+              : ((window._Q || {}).frameType === 'stud' ? 'stud' : '');
+    _ppNoPosts = (_ppFt === 'stud' || _ppFt === 'metalBB');
+  } catch(e) {}
+  if (postProtOn && !_ppNoPosts && SM && SM.calcPostProtectors) {
     var ppItems = SM.calcPostProtectors(Q, WALLS, allDoors, window._shedConfigs||[]);
     var ppCount = ppItems.reduce(function(s,i){ return s + (i.quantity||0); }, 0);
     var protRate = _R.v('labor.posts.protector');
