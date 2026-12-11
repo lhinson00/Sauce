@@ -2312,6 +2312,14 @@ body.customer-mode #stab_specs { display: block !important; }
           </div>
           <input type="checkbox" id="st_scissorTruss" style="display:none;" onchange="try{_onAtticScissorChange('scissor');scheduleBuild();updateStripFromLocalCalc();}catch(e){}">
         </div>
+        <div class="toggle-row" id="rowMixTruss">
+          <div class="toggle-info">
+            <div class="toggle-lbl">Mixed Truss Styles</div>
+            <div class="toggle-sub" id="mixTrussSubLbl">Split the length into runs &mdash; part scissor, part flat, part attic</div>
+          </div>
+          <label class="tog"><input type="checkbox" id="st_mixTruss" onchange="try{_mixTrussToggle(this.checked);}catch(e){}"><span class="tog-track"></span></label>
+        </div>
+        <div id="mixTrussPanel" style="display:none;"></div>
         <div class="toggle-row" id="rowAtticTruss">
           <div class="toggle-info">
             <div class="toggle-lbl">Attic Truss</div>
@@ -4870,6 +4878,187 @@ window.syncTrussStyleChips = function() {
     ? ('Scissor' + (rate ? ' - +$' + rate + '/truss material adder' : ''))
     : 'Flat bottom chord (standard)';
 };
+
+// Mixed wood truss styles along the length. A customer who wants half an 80'
+// building vaulted and half flat is buying the same base truss either way -
+// scissor and attic are per-truss upgrades - so a run is just a stretch of
+// length that carries a different upgrade.
+//   runs: [{ to: 40, style:'scissor' }, { to: 80, style:'flat' }]
+//   'to' is feet from the FRONT gable. A truss landing exactly on a boundary
+//   belongs to the run that ends there.
+window.TRUSS_RUNS = window.TRUSS_RUNS || { on:false, runs:[] };
+
+// What the whole building is set to when runs are off.
+window._trussStyleGlobal = function() {
+  try {
+    if ((document.getElementById('st_atticTruss')   || {}).checked) return 'attic';
+    if ((document.getElementById('st_scissorTruss') || {}).checked) return 'scissor';
+  } catch(e) {}
+  return 'flat';
+};
+
+window._trussRunsOn = function() {
+  var T = window.TRUSS_RUNS;
+  return !!(T && T.on && T.runs && T.runs.length);
+};
+
+window._trussStyleAt = function(ft) {
+  if (!window._trussRunsOn()) return window._trussStyleGlobal();
+  var R = window.TRUSS_RUNS.runs;
+  for (var i = 0; i < R.length; i++) {
+    if (ft <= (parseFloat(R[i].to) || 0) + 1e-6) return R[i].style || 'flat';
+  }
+  return R[R.length - 1].style || 'flat';
+};
+
+// How many trusses of each style, at the spacing actually being used.
+window._trussStyleCounts = function(Q, spacing) {
+  Q = Q || window._Q || {};
+  spacing = parseFloat(spacing) || 5;
+  var n = Math.floor((Q.l || 0) / spacing) + 1;
+  var c = { flat:0, scissor:0, attic:0, total:n };
+  for (var i = 0; i < n; i++) {
+    var st = window._trussStyleAt(i * spacing);
+    c[st] = (c[st] || 0) + 1;
+  }
+  return c;
+};
+
+// How many feet of building each style covers - what the attic floor is sized on.
+window._trussStyleFeet = function(Q) {
+  Q = Q || window._Q || {};
+  var L = Q.l || 0, f = { flat:0, scissor:0, attic:0 };
+  if (!window._trussRunsOn()) { f[window._trussStyleGlobal()] = L; return f; }
+  var prev = 0;
+  window.TRUSS_RUNS.runs.forEach(function(r){
+    var to = Math.min(L, parseFloat(r.to) || 0);
+    if (to > prev) { f[r.style || 'flat'] = (f[r.style || 'flat'] || 0) + (to - prev); prev = to; }
+  });
+  if (prev < L) {
+    var last = window.TRUSS_RUNS.runs[window.TRUSS_RUNS.runs.length - 1];
+    var st = (last && last.style) || 'flat';
+    f[st] = (f[st] || 0) + (L - prev);
+  }
+  return f;
+};
+
+// One line for the spec sheet: "40' Scissor / 40' Flat"
+window._trussStyleLabel = function(Q) {
+  if (!window._trussRunsOn()) {
+    var g = window._trussStyleGlobal();
+    return g === 'scissor' ? 'Scissor' : g === 'attic' ? 'Attic' : 'Flat';
+  }
+  var f = window._trussStyleFeet(Q), out = [];
+  ['scissor','attic','flat'].forEach(function(k){
+    if (f[k] > 0) out.push(Math.round(f[k]) + "' " + (k === 'scissor' ? 'Scissor' : k === 'attic' ? 'Attic' : 'Flat'));
+  });
+  return out.join('  /  ');
+};
+
+// Run editor. Each row is "up to N feet from the front gable, this style";
+// the last row always runs to the end of the building so the length is covered
+// no matter what is typed above it.
+function _mixTrussToggle(on) {
+  var T = window.TRUSS_RUNS;
+  T.on = !!on;
+  if (on && (!T.runs || !T.runs.length)) {
+    var L = (window._Q || {}).l || 0;
+    T.runs = [{ to: Math.round(L / 2), style: 'scissor' }, { to: L, style: 'flat' }];
+  }
+  _renderTrussRuns();
+  try { scheduleBuild(); updateStripFromLocalCalc(); } catch(e) {}
+}
+
+function _renderTrussRuns() {
+  var panel = document.getElementById('mixTrussPanel');
+  if (!panel) return;
+  var T = window.TRUSS_RUNS, L = (window._Q || {}).l || 0;
+  var cb = document.getElementById('st_mixTruss');
+  if (cb) cb.checked = !!T.on;
+  panel.style.display = T.on ? '' : 'none';
+  // The single-style chips and the attic toggle are what runs replace.
+  var cs = document.getElementById('rowScissorTruss'); if (cs) cs.style.opacity = T.on ? '.4' : '';
+  var ca = document.getElementById('rowAtticTruss');   if (ca) ca.style.opacity = T.on ? '.4' : '';
+  if (!T.on) { panel.innerHTML = ''; return; }
+
+  var sp = 5;
+  try { sp = parseFloat((document.getElementById('st_trussSpacing')||{}).value) || 5; } catch(e) {}
+  var cnt = window._trussStyleCounts(window._Q || {}, sp);
+
+  var h = '<div style="padding:9px 12px;border-radius:10px;margin:2px 0 8px;'
+        + 'border:1px solid rgba(var(--gold-rgb),.22);background:rgba(var(--gold-rgb),.05);">';
+  T.runs.forEach(function(r, i) {
+    var isLast = (i === T.runs.length - 1);
+    var from = i === 0 ? 0 : (parseFloat(T.runs[i-1].to) || 0);
+    h += '<div style="display:flex;align-items:center;gap:7px;margin-bottom:6px;">'
+      +   '<span style="font-size:11px;color:var(--muted);min-width:52px;">' + Math.round(from) + "' to</span>"
+      +   '<input type="number" min="0" step="1" value="' + (isLast ? Math.round(L) : (parseFloat(r.to)||0)) + '"'
+      +     (isLast ? ' disabled title="The last run always finishes at the back gable."' : '')
+      +     ' oninput="_setTrussRun(' + i + ',\'to\',this.value)"'
+      +     ' style="width:64px;padding:5px 7px;border-radius:7px;border:1.5px solid rgba(var(--gold-rgb),.35);'
+      +     'background:rgba(var(--gold-rgb),.06);color:var(--gold);font-size:12px;font-weight:800;'
+      +     'font-family:Outfit,sans-serif;outline:none;' + (isLast ? 'opacity:.55;' : '') + '">'
+      +   '<select onchange="_setTrussRun(' + i + ',\'style\',this.value)"'
+      +     ' style="flex:1;padding:5px 7px;border-radius:7px;border:1.5px solid rgba(var(--gold-rgb),.35);'
+      +     'background:rgba(var(--gold-rgb),.06);color:var(--gold);font-size:12px;font-weight:800;'
+      +     'font-family:Outfit,sans-serif;outline:none;">'
+      +     ['flat','scissor','attic'].map(function(v){
+            return '<option value="' + v + '"' + ((r.style||'flat')===v ? ' selected' : '') + '>'
+                 + (v==='flat'?'Flat':v==='scissor'?'Scissor':'Attic') + '</option>'; }).join('')
+      +   '</select>'
+      +   (T.runs.length > 2 && !isLast
+          ? '<button onclick="_delTrussRun(' + i + ')" title="Remove this run"'
+            + ' style="padding:4px 8px;border-radius:7px;border:1px solid rgba(255,255,255,.15);'
+            + 'background:rgba(255,255,255,.06);color:#e2e8f0;font-size:11px;cursor:pointer;">&times;</button>'
+          : '<span style="width:26px;"></span>')
+      + '</div>';
+  });
+  h += '<button onclick="_addTrussRun()" style="padding:5px 10px;border-radius:7px;'
+    + 'border:1px solid rgba(var(--gold-rgb),.35);background:rgba(var(--gold-rgb),.08);'
+    + 'color:var(--gold);font-size:11px;font-weight:800;font-family:Outfit,sans-serif;cursor:pointer;">'
+    + '+ Add run</button>';
+  var parts = [];
+  ['scissor','attic','flat'].forEach(function(k){
+    if (cnt[k] > 0) parts.push(cnt[k] + ' ' + (k==='scissor'?'scissor':k==='attic'?'attic':'flat'));
+  });
+  h += '<div style="font-size:10px;color:var(--muted);margin-top:8px;line-height:1.45;">'
+    + cnt.total + ' trusses at ' + sp + "' spacing &mdash; " + parts.join(', ')
+    + '. A truss landing on a boundary goes with the run above it.</div>';
+  h += '</div>';
+  panel.innerHTML = h;
+}
+
+function _setTrussRun(i, key, v) {
+  var T = window.TRUSS_RUNS;
+  if (!T.runs[i]) return;
+  T.runs[i][key] = (key === 'to') ? (parseFloat(v) || 0) : v;
+  if (key === 'to') _sortTrussRuns();
+  _renderTrussRuns();
+  try { scheduleBuild(); updateStripFromLocalCalc(); } catch(e) {}
+}
+function _sortTrussRuns() {
+  var L = (window._Q || {}).l || 0, T = window.TRUSS_RUNS;
+  T.runs.sort(function(a,b){ return (parseFloat(a.to)||0) - (parseFloat(b.to)||0); });
+  T.runs[T.runs.length - 1].to = L;   // always finish at the back gable
+}
+function _addTrussRun() {
+  var T = window.TRUSS_RUNS, L = (window._Q || {}).l || 0;
+  var prev = T.runs.length > 1 ? (parseFloat(T.runs[T.runs.length - 2].to) || 0) : 0;
+  T.runs.splice(T.runs.length - 1, 0, { to: Math.round((prev + L) / 2), style: 'flat' });
+  _sortTrussRuns(); _renderTrussRuns();
+  try { scheduleBuild(); updateStripFromLocalCalc(); } catch(e) {}
+}
+function _delTrussRun(i) {
+  var T = window.TRUSS_RUNS;
+  if (T.runs.length <= 2) return;
+  T.runs.splice(i, 1); _sortTrussRuns(); _renderTrussRuns();
+  try { scheduleBuild(); updateStripFromLocalCalc(); } catch(e) {}
+}
+window._mixTrussToggle = _mixTrussToggle;
+window._setTrussRun = _setTrussRun;
+window._addTrussRun = _addTrussRun;
+window._delTrussRun = _delTrussRun;
+window._renderTrussRuns = _renderTrussRuns;
 
 function _onAtticScissorChange(which) {
   var scissorEl = document.getElementById('st_scissorTruss');
@@ -11793,6 +11982,12 @@ function restoreConfig(cfg) {
       var conOn = !!cfg.extras.concreteOn || !!_hasConcreteData;
       // exConcrete element doesn't exist in DOM — display is controlled by concreteOpts visibility only
       var conOpts=document.getElementById('concreteOpts'); if(conOpts) conOpts.style.display=conOn?'':'none';
+      try {
+        var _tr = (cfg.salesFields || {}).trussRuns;
+        window.TRUSS_RUNS = (_tr && _tr.runs && _tr.runs.length)
+          ? JSON.parse(JSON.stringify(_tr)) : { on:false, runs:[] };
+        if (window._renderTrussRuns) window._renderTrussRuns();
+      } catch(e) {}
       if(cfg.extras.concreteAreas) { concreteAreas=cfg.extras.concreteAreas; }
       if (conOn && _savedCO) {
         window._lastConcreteOpts = _savedCO;
@@ -24252,8 +24447,13 @@ function applyVoiceQuote(parsed, overlay) {
         // ── TRUSS RENDERING ───────────────────────────────────────────────────
         if (!isSingleSlope) {
           const isSteel = Q.truss === 'Steel';
-          const isScissor = !!(document.getElementById('st_scissorTruss') && document.getElementById('st_scissorTruss').checked);
-          const isAttic   = !!(document.getElementById('st_atticTruss')   && document.getElementById('st_atticTruss').checked);
+          // Building-wide answers, used for things decided once (truss spacing).
+          // The shape of each individual truss is picked inside buildTruss.
+          const _tFt3d    = window._trussStyleFeet ? window._trussStyleFeet(Q) : null;
+          const isScissor = _tFt3d ? (_tFt3d.scissor > 0)
+                            : !!(document.getElementById('st_scissorTruss') && document.getElementById('st_scissorTruss').checked);
+          const isAttic   = _tFt3d ? (_tFt3d.attic > 0)
+                            : !!(document.getElementById('st_atticTruss')   && document.getElementById('st_atticTruss').checked);
           const ohSc = oh; // overhang in scene units (already = Q.oh/12 * Sc)
 
           // Truss dimensions
@@ -24283,6 +24483,10 @@ function applyVoiceQuote(parsed, overlay) {
 
           // Build one truss profile at position z along the building
           function buildTruss(zPos) {
+            // Which style this truss is, by how far it sits from the front gable.
+            const _tSt = window._trussStyleAt ? window._trussStyleAt((zPos + sl/2) / Sc) : 'flat';
+            const isScissor = (_tSt === 'scissor');
+            const isAttic   = (_tSt === 'attic');
             const hw  = sw/2;
             const eH  = _hsOn ? (_hsEaveFtAtCenter(zPos/Sc)*Sc) : sh;
             const pkH = _hsOn ? (_hsRidgeFt(_hsEaveFtAtCenter(zPos/Sc))*Sc) : sr;
@@ -27624,8 +27828,8 @@ async function generateQuotePDF() {
     if (!isSteel) {
       var ts = val2('st_trussSpacing') || val2('sf_trussSpacing') || '5';
       specRow2('Truss Spacing', ts + "' on center");
-      specRow2('Truss Style', (!!(document.getElementById('st_scissorTruss')||{}).checked) ? 'Scissor' : 'Flat');
-      if (!!(document.getElementById('st_atticTruss')||{}).checked) specRow2('Attic Truss', 'Yes');
+      specRow2('Truss Style', window._trussStyleLabel(Q2));
+      if (!window._trussRunsOn() && !!(document.getElementById('st_atticTruss')||{}).checked) specRow2('Attic Truss', 'Yes');
     }
     }
     var ohIn = Q2.oh || 0;
@@ -30920,7 +31124,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M268-1211';
+window.SAUCE_BUILD = 'M269-1211';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -34645,8 +34849,8 @@ function buildSpecText() {
   if (!isSteel) {
     var ts = val2('st_trussSpacing') || val2('sf_trussSpacing') || '5';
     row('Truss Spacing', ts + "' on center");
-    row('Truss Style', (!!(document.getElementById('st_scissorTruss')||{}).checked) ? 'Scissor' : 'Flat');
-    if (!!(document.getElementById('st_atticTruss')||{}).checked) row('Attic Truss', 'Yes');
+    row('Truss Style', window._trussStyleLabel(Q2));
+    if (!window._trussRunsOn() && !!(document.getElementById('st_atticTruss')||{}).checked) row('Attic Truss', 'Yes');
   }
   var ohIn = Q2.oh || 0;
   if (isSteel) row('Overhang', ohIn > 0 ? (ohIn + '" — No Soffit') : 'None');
@@ -39820,6 +40024,8 @@ function buildPricePayload(calcType) {
       ssConcreteAdder1: 'None',
       postWraps: (document.getElementById('sf_postWraps') && document.getElementById('sf_postWraps').checked) ? 'Yes' : 'No',
       roofPitch612: (document.getElementById('sf_pitch612') && document.getElementById('sf_pitch612').checked) ? 'Yes' : 'No',
+      trussRuns:    (window.TRUSS_RUNS && window.TRUSS_RUNS.on)
+                      ? JSON.parse(JSON.stringify(window.TRUSS_RUNS)) : null,
       scissorTruss: !!(document.getElementById('st_scissorTruss')||{}).checked ? 'Yes' : 'No',
       atticTruss:   !!(document.getElementById('st_atticTruss')||{}).checked   ? 'Yes' : 'No',
       standingSeam: (document.getElementById('st_standingSeam') && document.getElementById('st_standingSeam').checked) ? 'Yes' : 'No',
@@ -42063,35 +42269,42 @@ window.SauceMaterials.calcWoodTrusses = function(Q, shedCfgs) {
     });
   }
 
-  // Scissor truss upgrade adder -- $30 per truss
-  var scissorEl = document.getElementById('st_scissorTruss');
-  if (scissorEl && scissorEl.checked) {
+  // Scissor and attic are per-truss upgrades, so a building with runs of both
+  // bills each upgrade for the trusses that actually carry it. With runs off
+  // the count is every truss, which is exactly what the checkbox used to do.
+  var _tCnt  = window._trussStyleCounts(Q, spacing);
+  var _tFeet = window._trussStyleFeet(Q);
+  var _runsOn = window._trussRunsOn();
+
+  if (_tCnt.scissor > 0) {
+    var _scRate = (window.SauceRates ? window.SauceRates.v('materials.scissorTrussEach') : 0);
     results.push({
       category:    'Yard',
       description: 'Scissor Truss Upgrade',
       sku:         'SCISSOR-UPGRADE',
-      quantity:    totalTrusses,
-      detail:      totalTrusses + ' trusses x $'
-                   + (window.SauceRates ? window.SauceRates.v('materials.scissorTrussEach') : 0) + '/ea',
-      fixedCost:   totalTrusses * (window.SauceRates ? window.SauceRates.v('materials.scissorTrussEach') : 0)
+      quantity:    _tCnt.scissor,
+      detail:      _tCnt.scissor + ' trusses x $' + _scRate + '/ea'
+                   + (_runsOn ? '  |  ' + Math.round(_tFeet.scissor) + "' of run" : ''),
+      fixedCost:   _tCnt.scissor * _scRate
     });
   }
 
-  // Attic truss upgrade adder -- $40 per truss
-  var atticEl = document.getElementById('st_atticTruss');
-  if (atticEl && atticEl.checked) {
+  if (_tCnt.attic > 0) {
+    var _atRate = (window.SauceRates ? window.SauceRates.v('materials.atticTrussEach') : 0);
     results.push({
       category:    'Yard',
       description: 'Attic Truss Upgrade',
       sku:         'ATTIC-UPGRADE',
-      quantity:    totalTrusses,
-      detail:      totalTrusses + ' trusses x $40/ea',
-      fixedCost:   totalTrusses * (window.SauceRates ? window.SauceRates.v('materials.atticTrussEach') : 0)
+      quantity:    _tCnt.attic,
+      detail:      _tCnt.attic + ' trusses x $' + _atRate + '/ea'
+                   + (_runsOn ? '  |  ' + Math.round(_tFeet.attic) + "' of run" : ''),
+      fixedCost:   _tCnt.attic * _atRate
     });
     // Attic floor OSB
     var atticFloorEl = document.getElementById('st_atticFloor');
     if (atticFloorEl && atticFloorEl.checked) {
-      var _aW = Q.w || 0, _aL = Q.l || 0, _aP = Q.pitch || 4;
+      var _aW = Q.w || 0, _aP = Q.pitch || 4;
+      var _aL = _runsOn ? (_tFeet.attic || 0) : (Q.l || 0);
       var _aKneeH   = Math.min(7.0, (_aW/2*(_aP/12))*0.65);
       var _aKneeRun = _aKneeH / (_aP/12);
       var _aRoomW   = Math.max(0, _aW - 2*_aKneeRun);
