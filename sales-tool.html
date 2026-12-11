@@ -5580,10 +5580,15 @@ function updateStripFromLocalCalc() {
       material:     matWithMft,
       labor:        labor,
       tax:          tax,
-      concrete:     concreteAmt > 0 ? fmtPriceFull(concreteAmt) : '',
+      // 'conc', not 'concreteAmt'. Stud and Metal B&B re-price the slab with
+      // footers and a metal ledge and the total is built on that figure, so
+      // storing the plain-slab number here left every breakout that reads it
+      // short by the footers - the column did not add up to its own total.
+      concrete:     conc > 0 ? fmtPriceFull(conc) : '',
       shipping:     shipAmt > 0 ? fmtPriceFull(shipAmt) : '',
       esd:          esdAmt > 0 ? fmtPriceFull(esdAmt) : '',
       mft:          mft,
+      gcFee:        gcFeeAmt > 0 ? fmtPriceFull(gcFeeAmt) : '',
       promoAmt:     _promoAmt,
       promoName:    _promo ? _promo.name : '',
       _source:      'local'
@@ -27188,7 +27193,7 @@ async function generateQuotePDF() {
   // When called from email flow, use the email's selectedPrices directly
   if (window._pdfForcedPriceEntries && window._pdfForcedPriceEntries.length) {
     priceEntries = window._pdfForcedPriceEntries.map(function(sp) {
-      return { label: sp.label, r: sp.results };
+      return { label: sp.label, r: sp.results, type: sp.type };
     });
   } else {
     var chkOH      = document.getElementById('pqChkOH');
@@ -27197,21 +27202,21 @@ async function generateQuotePDF() {
     var chkStud    = document.getElementById('pqChkStud');
     var chkCypress = document.getElementById('pqChkCypress');
     var chkBB      = document.getElementById('pqChkBB');
-    if (chkOH      && chkOH.checked      && oh.total)    priceEntries.push({ label: buildLabel('WoodOH'),        r: oh });
-    if (chkNoOH    && chkNoOH.checked    && nooh.total)  priceEntries.push({ label: buildLabel('WoodNoOH'),      r: nooh });
-    if (chkSt      && chkSt.checked      && steel.total) priceEntries.push({ label: buildLabel('EnclosedSteel'), r: steel });
-    if (chkStud    && chkStud.checked    && stud.total)  priceEntries.push({ label: buildLabel('StudFramed'),    r: stud });
-    if (chkCypress && chkCypress.checked && cyp.total)   priceEntries.push({ label: buildLabel('Cypress'),       r: cyp });
-    if (chkBB      && chkBB.checked      && bb.total)    priceEntries.push({ label: buildLabel('MetalBB'),       r: bb });
+    if (chkOH      && chkOH.checked      && oh.total)    priceEntries.push({ type: 'WoodOH', label: buildLabel('WoodOH'),        r: oh });
+    if (chkNoOH    && chkNoOH.checked    && nooh.total)  priceEntries.push({ type: 'WoodNoOH', label: buildLabel('WoodNoOH'),      r: nooh });
+    if (chkSt      && chkSt.checked      && steel.total) priceEntries.push({ type: 'EnclosedSteel', label: buildLabel('EnclosedSteel'), r: steel });
+    if (chkStud    && chkStud.checked    && stud.total)  priceEntries.push({ type: 'StudFramed', label: buildLabel('StudFramed'),    r: stud });
+    if (chkCypress && chkCypress.checked && cyp.total)   priceEntries.push({ type: 'Cypress', label: buildLabel('Cypress'),       r: cyp });
+    if (chkBB      && chkBB.checked      && bb.total)    priceEntries.push({ type: 'MetalBB', label: buildLabel('MetalBB'),       r: bb });
     // Fallback: if nothing checked, include whatever has a total
     // Only use the all-prices fallback when NOT called from text quote flow
     if (!priceEntries.length && !window._pdfForcedPriceEntries) {
-      if (oh.total)    priceEntries.push({ label: buildLabel('WoodOH'),        r: oh });
-      if (nooh.total)  priceEntries.push({ label: buildLabel('WoodNoOH'),      r: nooh });
-      if (steel.total) priceEntries.push({ label: buildLabel('EnclosedSteel'), r: steel });
-      if (stud.total)  priceEntries.push({ label: buildLabel('StudFramed'),    r: stud });
-      if (cyp.total)   priceEntries.push({ label: buildLabel('Cypress'),       r: cyp });
-      if (bb.total)    priceEntries.push({ label: buildLabel('MetalBB'),       r: bb });
+      if (oh.total)    priceEntries.push({ type: 'WoodOH', label: buildLabel('WoodOH'),        r: oh });
+      if (nooh.total)  priceEntries.push({ type: 'WoodNoOH', label: buildLabel('WoodNoOH'),      r: nooh });
+      if (steel.total) priceEntries.push({ type: 'EnclosedSteel', label: buildLabel('EnclosedSteel'), r: steel });
+      if (stud.total)  priceEntries.push({ type: 'StudFramed', label: buildLabel('StudFramed'),    r: stud });
+      if (cyp.total)   priceEntries.push({ type: 'Cypress', label: buildLabel('Cypress'),       r: cyp });
+      if (bb.total)    priceEntries.push({ type: 'MetalBB', label: buildLabel('MetalBB'),       r: bb });
     }
   }
 
@@ -27471,20 +27476,27 @@ async function generateQuotePDF() {
   // Concrete, split the way it is poured: the main building, each side shed or
   // extension, and any apron. One combined "Concrete" line left the customer
   // unable to see what the shed cost, which is the first thing they ask.
-  function concreteLines() {
+  function concreteLines(qType) {
     var out = [];
     try {
       var co = window._lastConcreteOpts;
       if (!co || !window.SauceConcrete) return out;
+      // Stud and Metal B&B sit on a footer with a metal ledge whatever the
+      // concrete modal says, and their price reflects that. Price it the same
+      // way here or this line disagrees with the total above it.
+      var _forceFoot = (qType === 'StudFramed' || qType === 'MetalBB');
       var _county = window._cachedCounty || '';
       var _Q  = window._Q || {};
       var _sh = window._shedConfigs || [];
 
       if (co.main && co.main.included) {
-        var mainSq = (_Q.w || 0) * (_Q.l || 0);
+        var mainSq = window.mainConcreteSqft ? window.mainConcreteSqft(_Q) : ((_Q.w||0)*(_Q.l||0));
+        var _mainOpts = _forceFoot
+          ? Object.assign({}, co.main, { footers: true, metalLedge: true })
+          : co.main;
         var mainAmt = (co.main.type === 'piers')
           ? (co.main.cost || 0)
-          : window.SauceConcrete.calculate(_county, mainSq, co.main).finalCost;
+          : window.SauceConcrete.calculate(_county, mainSq, _mainOpts).finalCost;
         if (mainAmt > 0) out.push(['Concrete \u2014 Main Building', mainAmt]);
       }
 
@@ -27549,7 +27561,15 @@ async function generateQuotePDF() {
     yPos += 23;
     // When the pour is split across a main building and sheds, list each one.
     // Fall back to the single combined figure when there is nothing to split.
-    var _conc = concreteLines();
+    var _conc = concreteLines(entry.type);
+    // Last line of defence. The split above is a second calculation of a figure
+    // the total already contains; if the two ever disagree, show the one the
+    // total was actually built from rather than a breakout that does not sum.
+    try {
+      var _rConc = parseFloat(String(r.concrete || 0).replace(/[^0-9.]/g,'')) || 0;
+      var _sConc = _conc.reduce(function(a, l){ return a + (parseFloat(l[1]) || 0); }, 0);
+      if (_rConc > 0 && Math.abs(_rConc - _sConc) > 1) _conc = [['Concrete', _rConc]];
+    } catch(e) {}
     var lineItems = [
       ['Material Package',            r.materialOnly],
       ['Installation Labor',          r.labor],
@@ -27564,6 +27584,7 @@ async function generateQuotePDF() {
     lineItems.push(['Delivery',                    r.shipping]);
     lineItems.push(['Sales Tax',                   r.tax]);
     lineItems.push(['Additional Items',            r.manualAdders]);
+    lineItems.push(['Contractor Fee',               r.gcFee]);
     var idx = 0;
     for (var li=0; li<lineItems.length && !_singleTotalPdf && !r.lumpSum; li++) {
       var v = lineItems[li][1];
@@ -27706,8 +27727,61 @@ async function generateQuotePDF() {
     function val2(id) { return ((document.getElementById(id)||{}).value||'').trim(); }
 
     var Q2      = window._Q || {};
-    var isSteel = (Q2.truss === 'Steel');
-    var isStud  = (Q2.frameType === 'stud');
+
+    var _TYPE_SPEC0 = {
+      WoodOH:        { frame:'post', steel:false, oh:12 },
+      WoodNoOH:      { frame:'post', steel:false, oh:0  },
+      EnclosedSteel: { frame:'post', steel:true,  oh:null },
+      StudFramed:    { frame:'stud', steel:false, oh:12 },
+      Cypress:       { frame:'post', steel:false, oh:12 },
+      MetalBB:       { frame:'stud', steel:false, oh:12 },
+      RedIron:       { frame:'redIron', steel:true, oh:null }
+    };
+
+    // The price strip costs the same footprint six ways, and the quote prints
+    // whichever option was ticked. These rows used to describe the configurator
+    // instead, so a Stud Frame quote went out over a spec page listing 6x6 posts
+    // set in ground and no soffit - a different building from the one priced.
+    // When exactly one option is quoted, describe THAT one.
+    var _qType = null;
+    try {
+      if (priceEntries.length === 1) _qType = priceEntries[0].type || null;
+      if (!_qType && priceEntries.length === 1) {
+        // Older entries carry only the label; match it back to a type.
+        var _lb = String(priceEntries[0].label || '');
+        Object.keys(window.SAUCE_BUILD_LABELS || {}).forEach(function(k){
+          if (window.SAUCE_BUILD_LABELS[k] === _lb) _qType = k;
+        });
+      }
+    } catch(e) {}
+    var _multiQuoted = (priceEntries.length > 1);
+    var _mixedTruss = false, _mixedOh = false;
+    try {
+      if (_multiQuoted) {
+        var _ts = priceEntries.map(function(e){ return e.type; }).filter(Boolean);
+        var _sp = _ts.map(function(t){ return _TYPE_SPEC0[t]; }).filter(Boolean);
+        if (_sp.length === priceEntries.length && _sp.length) {
+          _mixedTruss = _sp.some(function(x){ return x.steel !== _sp[0].steel; });
+          _mixedOh    = _sp.some(function(x){ return x.oh    !== _sp[0].oh;    });
+        } else { _mixedTruss = true; _mixedOh = true; }
+      }
+    } catch(e) { _mixedTruss = _multiQuoted; _mixedOh = _multiQuoted; }
+
+    // What each quoted option actually is, as the calculator builds it.
+    var _TYPE_SPEC = _TYPE_SPEC0;
+    var _qSpec = (_qType && _TYPE_SPEC[_qType]) || null;
+    if (!_qSpec && _multiQuoted && !_mixedTruss && !_mixedOh) {
+      try {
+        var _common = priceEntries.map(function(e){ return _TYPE_SPEC0[e.type]; }).filter(Boolean)[0];
+        if (_common) _qSpec = _common;
+      } catch(e) {}
+    }
+
+    var isSteel = _qSpec ? _qSpec.steel     : (Q2.truss === 'Steel');
+    var isStud  = _qSpec ? (_qSpec.frame === 'stud') : (Q2.frameType === 'stud');
+    // Overhang follows the quoted option too: the stud and cypress packages
+    // are built with a 12" soffit whatever the configurator is set to.
+    var _qOh    = (_qSpec && _qSpec.oh != null) ? _qSpec.oh : (Q2.oh || 0);
     // Red iron is an engineered clear-span frame. None of the post-frame
     // rows below describe it, and three parts of its spec are fixed.
     var isRI = false;
@@ -27824,7 +27898,9 @@ async function generateQuotePDF() {
       specRow2('Frame Type', 'Red Iron — Clear Span');
       specRow2('Framing', 'Engineered Red Iron — No Interior Columns');
     } else {
-    specRow2('Truss Type', isSteel ? ((Q2.steelGableOH && Q2.oh > 0) ? 'Steel Truss — 18" O/H Eaves + Gables, Extended Purlins (No Soffit)' : 'Steel Truss No Soffit') : (Q2.oh > 0 ? 'Wood Truss w/ 12" Soffit' : 'Wood Truss No Soffit'));
+    specRow2('Truss Type', (_mixedTruss || _mixedOh)
+      ? 'Varies by option \u2014 see the Investment Breakdown'
+      : (isSteel ? ((Q2.steelGableOH && _qOh > 0) ? 'Steel Truss \u2014 18" O/H Eaves + Gables, Extended Purlins (No Soffit)' : 'Steel Truss No Soffit') : (_qOh > 0 ? 'Wood Truss w/ 12" Soffit' : 'Wood Truss No Soffit')));
     if (!isSteel) {
       var ts = val2('st_trussSpacing') || val2('sf_trussSpacing') || '5';
       specRow2('Truss Spacing', ts + "' on center");
@@ -27832,12 +27908,16 @@ async function generateQuotePDF() {
       if (!window._trussRunsOn() && !!(document.getElementById('st_atticTruss')||{}).checked) specRow2('Attic Truss', 'Yes');
     }
     }
-    var ohIn = Q2.oh || 0;
-    if (isSteel) specRow2('Overhang', ohIn > 0 ? (ohIn + '" — No Soffit') : 'None');
-    else if (ohIn > 0 && (Q2.soffit || (Q2.truss !== 'Steel' && ohIn > 0))) specRow2('Overhang / Soffit', '12" Overhang with 12" Soffit');
-    else if (ohIn > 0) specRow2('Overhang', ohIn + '" — No Soffit');
+    var ohIn = _qOh;
+    if (_mixedOh) specRow2('Overhang', 'Varies by option \u2014 see the Investment Breakdown');
+    else if (isSteel) specRow2('Overhang', ohIn > 0 ? (ohIn + '" \u2014 No Soffit') : 'None');
+    else if (ohIn > 0) specRow2('Overhang / Soffit', ohIn + '" Overhang with ' + ohIn + '" Soffit');
     else specRow2('Overhang', 'None');
-    if (isRI) {
+    if (_multiQuoted) {
+      // More than one option is priced on page 1 and they are framed
+      // differently. Naming one of them here would be wrong for the others.
+      specRow2('Wall Framing', 'Varies by option — see the Investment Breakdown');
+    } else if (isRI) {
       // Columns are part of the engineered frame — no post schedule to print.
     } else if (isStud) {
       specRow2('Frame Type', 'Stud Frame — ' + ((val2('sf_studSize')||'2x6')) + ' Studs, ' + (val2('sf_osbWalls')||'7/16') + '" OSB');
@@ -27851,7 +27931,7 @@ async function generateQuotePDF() {
       specRow2('Post Size', psSame ? psMap['left'] : 'Front/Back: '+psMap.front+'  Eaves: '+psMap.left);
       specRow2('Post Spacing', postSpacingSpecStr());
     }
-    if (!isRI) specRow2('Post Setting', val2('st_postsOnTop')==='Yes' ? 'On Top of Slab (Mono)' : 'In Ground');
+    if (!isRI && !isStud && !_multiQuoted) specRow2('Post Setting', val2('st_postsOnTop')==='Yes' ? 'On Top of Slab (Mono)' : 'In Ground');
 
     // ── 2. METAL & COLORS ────────────────────────────────
     specSection('Metal & Colors');
@@ -31124,7 +31204,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M269-1211';
+window.SAUCE_BUILD = 'M272-1211';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
