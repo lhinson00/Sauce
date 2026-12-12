@@ -28888,6 +28888,51 @@ function generatePostLayout(quiet) {
     }
     function gAPS(wid){for(var i=0;i<WALLS.length;i++)if(WALLS[i].id===wid)return WALLS[i].postSpacing||Q.postSpacing||10;return Q.postSpacing||10;}
 
+    // A steel-truss lean-to on an eave wall frames into the main building, so
+    // its posts and trusses land where the main frames are - not split evenly
+    // over the shed's own length. Past either end of the building it picks up
+    // the gable extension's trusses there (a 12' extension leaves a 12' last
+    // bay), and beyond anything else it carries on at the wall's spacing.
+    // Returns positions in inches from the shed's start, or null when the even
+    // split still applies (wood truss, a gable-wall shed, other shed types).
+    function _steelShedBays(sc){
+        if(String(truss||'').toLowerCase().indexOf('steel')<0) return null;
+        if(!sc||sc.type!=='leanto'||(sc.wall!=='left'&&sc.wall!=='right')) return null;
+        if(sc.parentShedId) return null;
+        var g=sOff(sc), off=g.off, sLI=g.sLI, ps=gAPS(sc.wall)*12;
+        if(!(ps>0)||!(sLI>0)) return null;
+        var A=[], k;
+        for(k=0;k*ps<blIn-0.5;k++) A.push(k*ps);
+        A.push(blIn);
+        (shedCfgs||[]).forEach(function(e){
+            if(!e||e.type!=='gable'||!e.w||!e.l) return;
+            if(e.wall!=='front'&&e.wall!=='back') return;
+            var eb=sOff(e).base||0, gP=e.gablePS||10, nG=Math.max(1,Math.floor(e.w/gP));
+            for(var i=1;i<=nG;i++){ var d=eb+i*e.w*12/nG; A.push(e.wall==='back'?blIn+d:-d); }
+        });
+        A.sort(function(a,b){return a-b;});
+        var lo=A[0], hi=A[A.length-1];
+        while(hi<off+sLI-0.5){ hi+=ps; A.push(hi); }
+        while(lo>off+0.5){ lo-=ps; A.push(lo); }
+        var END=24;    // no sliver bay against either end of the shed
+        var P=[0];
+        A.sort(function(a,b){return a-b;}).forEach(function(a){
+            var r=a-off;
+            if(r>END&&r<sLI-END&&r-P[P.length-1]>0.5) P.push(r);
+        });
+        P.push(sLI);
+        return P;
+    }
+    // "5 @ 10'-0" + 12'-0"" from a list of positions
+    function _baysText(P){
+        var g=[];
+        for(var i=0;i<P.length-1;i++){
+            var L=Math.round(P[i+1]-P[i]);
+            if(g.length&&g[g.length-1].len===L) g[g.length-1].n++; else g.push({len:L,n:1});
+        }
+        return g.map(function(q){return (q.n>1?q.n+' @ ':'')+FX(q.len);}).join(' + ');
+    }
+
     var shedDims=[];
     shedCfgs.forEach(function(sc){
         if(!sc.wall||!sc.w||!sc.l)return;var s=sOff(sc),off=s.off,sLI=s.sLI,sWI=s.sWI,aPS=gAPS(sc.wall);
@@ -28905,6 +28950,7 @@ function generatePostLayout(quiet) {
             // Honor custom bay spacing (e.g. 12-12-6) so the PDF post layout matches the 3D.
             var _cbP=(window.shedCustomBays?window.shedCustomBays(sc,sc.l):null), _bayIn;
             if(_cbP&&_cbP.length>1){_bayIn=_cbP.map(function(ftp){return ftp*12;});}
+            else if((_bayIn=_steelShedBays(sc))){}
             else{var nB=Math.max(1,Math.floor(sc.l/aPS));_bayIn=[];for(var i=0;i<=nB;i++)_bayIn.push(i*sLI/nB);}
             var _shPts=_bayIn.map(function(bi){return {ft:(off+bi)/12,jamb:false};});
             if(sc.wall==='left'){allRects.push({x:off,y:yIn,w:sLI,h:sWI,lbl:lbl,out:'S'});_bayIn.forEach(function(bi){allPts.push({x:off+bi,y:yIn+sWI,jamb:false});});shedDims.push({kind:'H',posts:_shPts,coord:yIn+sWI,dir:1,wall:'left'});}
@@ -30179,7 +30225,7 @@ function generatePostLayout(quiet) {
         T.lead(LX,Y(-21),  X(-5.4),Y(-19), 'COMPACTED BACKFILL',true);
         T.lead(RX,Y(12),   X(hw),  Y(11),  'POST');
         T.lead(RX,Y(-14),  X(12),  Y(-14), 'UNDISTURBED EARTH');
-        T.lead(RX,Y(-33),  X(4.6), Y(-37), 'GALVANIZED LAG SCREWS');
+        T.lead(RX,Y(-33),  X(4.6), Y(-37), 'GALVANIZED LAG BOLTS');
         T.lead(RX,Y(-41),  X(6),   Y(-40), 'CONCRETE COLLAR');
         T.lead(RX,Y(-49),  X(4),   Y(-50), 'FOOTING PAD');
 
@@ -30249,7 +30295,14 @@ function generatePostLayout(quiet) {
                 // Steel: calcSteelShedTrusses  floor(l/spacing)+1.
                 // Wood:  addFraming           floor(l/2)+2, laid out 2'-0" o.c.
                 var pos = [], i, cnt;
-                if (_tSteel0) {
+                var _cbT = (window.shedCustomBays ? window.shedCustomBays(s0, s0.l) : null);
+                var _alT = (_cbT && _cbT.length > 1) ? _cbT.map(function(f){ return f * 12; })
+                                                      : _steelShedBays(s0);
+                if (_tSteel0 && _alT) {
+                    // same bays S1.0 draws: on the main frames, then the extension
+                    pos = _alT.slice();
+                    cnt = Math.floor(s0.l / (aPS || 10)) + 1;
+                } else if (_tSteel0) {
                     var nB = Math.max(1, Math.floor(s0.l / (aPS || 10)));
                     for (i = 0; i <= nB; i++) pos.push(i * sLI / nB);
                     cnt = Math.floor(s0.l / (aPS || 10)) + 1;
@@ -30298,12 +30351,13 @@ function generatePostLayout(quiet) {
                 // draws. Rafters are far tighter than that, so the two are
                 // marked apart: a square is a post, a line is a rafter.
                 var ppos = [], nP = Math.max(1, Math.floor(s0.l / (aPS || 10)));
-                for (i = 0; i <= nP; i++) ppos.push(i * sLI / nP);
+                if (_alT) ppos = _alT.slice();
+                else for (i = 0; i <= nP; i++) ppos.push(i * sLI / nP);
                 bx.pos = pos; bx.ppos = ppos; bx.cfg = s0; bx.side = s0.wall;
                 bx.lbl = 'Lean-to ' + s0.w + "'x" + s0.l + "'";
                 bx.lbl2 = _tSteel0
-                        ? cnt + " SHED TRUSSES   (" + (pos.length - 1) + ' @ ' + (aPS || 10) + "'-0\")"
-                        : cnt + " RAFTERS @ 2'-0\" O.C.   /   POSTS @ " + (aPS || 10) + "'-0\"";
+                        ? cnt + " SHED TRUSSES   (" + (_alT ? _baysText(pos) : (pos.length - 1) + ' @ ' + (aPS || 10) + "'-0\"") + ')'
+                        : cnt + " RAFTERS @ 2'-0\" O.C.   /   POSTS @ " + (_alT ? _baysText(ppos) : (aPS || 10) + "'-0\"");
                 _shBoxes.push(bx);
             });
 
