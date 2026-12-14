@@ -31303,7 +31303,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M300-1214';
+window.SAUCE_BUILD = 'M301-1214';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -75429,25 +75429,72 @@ window.exportMaterialCSV = function(buildType, labelStr) {
       var Q = window._Q || {};
       var shedCfgs = window._shedConfigs || [];
       if (SC && co) {
+        // What was poured, not just what it cost. Thickness, the actual plan
+        // size (the pad where only a pad is poured) and the options that
+        // changed the price, worded as the quote words them.
+        var _cBits = [];
+        function _cDim(w, l, sq) {
+          return (w && l && Math.abs(w * l - sq) < 1)
+                   ? (w + 'x' + l)
+                   : (Math.round(sq) + ' sqft');
+        }
+        function _cOpts(o) {
+          var p = [];
+          if (o.footers) p.push('With Footers');
+          if (o.psi && o.psi >= 5000) p.push(o.psi + ' PSI');
+          if (o.reinforcement) {
+            if (o.reinforcement.rebar)     p.push('Rebar');
+            else if (o.reinforcement.wire) p.push('Wire Mesh');
+          }
+          if (o.metalLedge) p.push('Metal Ledge');
+          if (o.stamped)    p.push('Stamped');
+          return p;
+        }
+        function _cPour(label, o, w, l, sq) {
+          if (o.type === 'piers') {
+            _cBits.push((label ? label + ' ' : '') + 'Pedestal Piers');
+            return;
+          }
+          _cBits.push([(label ? label + ' ' : '')
+                       + (o.thickness || '4') + '"x' + _cDim(w, l, sq)]
+                      .concat(_cOpts(o)).join(' - '));
+        }
+
         var concTotal = 0;
         if (co.main && co.main.included) {
           var _mainSq = window.mainConcreteSqft ? window.mainConcreteSqft(Q) : (Q.w * Q.l);
           concTotal += (co.main.type === 'piers') ? (co.main.cost || 0) : SC.calculate(county, _mainSq, co.main).finalCost;
+          var _mp = null;
+          try { _mp = window._mainConcPad && window._mainConcPad(); } catch(e) {}
+          _cPour('', co.main, _mp ? _mp.w : Q.w, _mp ? _mp.l : Q.l, _mainSq);
         }
         (shedCfgs || []).forEach(function(sc, i) {
           var sOpts = co.sheds && co.sheds[i];
           if (sOpts && sOpts.included && sc.w && sc.l) {
             concTotal += shedConcreteLineAmt(county, sc, sOpts, window._Q||{});
+            var _sp = null;
+            try { _sp = window._shedConcPad && window._shedConcPad(sc); } catch(e) {}
+            _cPour('Side Shed ' + (i+1), sOpts,
+                   _sp ? _sp.w : sc.w, _sp ? _sp.l : sc.l,
+                   shedConcreteSqft(sc, window._Q||{}));
           }
         });
-        (co.aprons||[co.apron]).filter(Boolean).forEach(function(a){ if(a&&a.included&&a.sqft){ concTotal += SC.calculate(county, a.sqft, a).finalCost; } });
+        (co.aprons||[co.apron]).filter(Boolean).forEach(function(a, ai){
+          if (a && a.included && a.sqft) {
+            concTotal += SC.calculate(county, a.sqft, a).finalCost;
+            _cPour('Apron' + (ai ? ' ' + (ai+1) : ''), a, a.w, a.l, a.sqft);
+          }
+        });
         if (concTotal > 0) {
           var concFinal = Math.max(concTotal, SC.getMinimum(co));
           var _x2x2 = 0;
           try { _x2x2 = (window.concrete2x2Qty && window.concrete2x2Qty()) || 0; } catch(e) {}
           exportItems.push({
             category: 'Concrete',
-            description: 'Concrete - $' + concFinal.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}),
+            description: 'Concrete - '
+                         + (_cBits.length ? _cBits.join('  |  ') + ' - ' : '')
+                         + '$' + concFinal.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})
+                         + (concFinal > concTotal + 0.5 ? ' (minimum)' : ''),
             sku: 'COM',
             quantity: 1,
             fixedCost: concFinal,
