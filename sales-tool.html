@@ -31250,7 +31250,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M284-1214';
+window.SAUCE_BUILD = 'M287-1214';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -64420,6 +64420,7 @@ window.openMaterialsModal = function(initialTab) {
   tabBar.style.cssText = 'display:flex;gap:4px;flex-wrap:wrap;';
   var activeKey = (initialTab && results[initialTab]) ? initialTab : types[0].key;
   window._matActiveKey = activeKey;
+  window._matActiveKey = activeKey;
   var tabBtns = {};
 
   // Pre-compute which tab keys have at least one missing price
@@ -74862,25 +74863,45 @@ function getInventoryDesc(sku) {
 // The plain-English block that has to be typed into the ordering software above
 // the parts. Everything in it is already in the job, so it is written from the
 // configuration and then left open to edit - the wording is the salesman's.
-window.CONTRACT_LINES = window.CONTRACT_LINES || { header: 'CONTRACTED BARN SALE' };
+window.CONTRACT_LINES = window.CONTRACT_LINES || {
+  header: 'CONTRACTED BARN SALE',
+  shedRafterOC: 2      // side shed wood rafters, feet on center
+};
 
 // The edited block when the salesman has touched it, otherwise freshly written
 // from the configuration. One line per row.
-window.contractLinesForExport = function() {
+window.contractVariantQ = function(typeKey) {
+  var Q = window._Q || {};
+  if (typeKey === 'woodNoOH') return Object.assign({}, Q, { truss:'Wood', oh:0, frameType:'post' });
+  if (typeKey === 'woodOH')   return Object.assign({}, Q, { truss:'Wood', oh:(Q.oh > 0 ? Q.oh : 12), frameType:'post' });
+  if (typeKey === 'steel')    return Object.assign({}, Q, { truss:'Steel', frameType:'post' });
+  if (typeKey === 'stud')     return Object.assign({}, Q, { truss:'Wood', oh:(Q.oh > 0 ? Q.oh : 12), frameType:'stud' });
+  if (typeKey === 'cypress')  return Object.assign({}, Q, { truss:'Wood', oh:Q.oh, frameType:'post' });
+  if (typeKey === 'metalBB')  return Object.assign({}, Q, { truss:'Wood', oh:Q.oh, frameType:'stud' });
+  return Object.assign({}, Q);
+};
+
+window.contractLinesForExport = function(typeKey) {
   var ov = window._contractOverride;
   if (ov != null) {
     return String(ov).split(/\r?\n/).map(function(x){ return x.trim(); })
                      .filter(function(x){ return x.length; });
   }
-  try { return window.buildContractLines(); } catch(e) { return []; }
+  try { return window.buildContractLines(typeKey); } catch(e) { return []; }
 };
 
-window.buildContractLines = function() {
-  var Q = window._Q || {}, S = {}, c = {};
+window.buildContractLines = function(typeKey) {
+  if (typeKey == null) typeKey = window._matActiveKey || null;
+  var Q = window.contractVariantQ(typeKey), S = {}, c = {};
   try { c = serializeConfig(); S = c.salesFields || {}; } catch(e) { return []; }
   var sheds = c.sheds || [], L = [];
   function yn(v){ return v === true || v === 'Yes'; }
   function pitch(p){ return (p || 4) + '/12'; }
+  function shedIsWood(sd){ return !(Q.truss === 'Steel' && sd.woodFramed !== true); }
+  function rafterOC(){
+    var n = (window.CONTRACT_LINES || {}).shedRafterOC;
+    return ((n == null) ? 2 : n) + "' O/C";
+  }
   function oh(){ return (Q.oh > 0) ? (Q.oh + '" O/H') : 'No O/H'; }
   function wallLen(id){ return (id === 'left' || id === 'right') ? (Q.l||0) : (Q.w||0); }
   function isGableWall(id){ return id === 'front' || id === 'back'; }
@@ -74894,7 +74915,9 @@ window.buildContractLines = function() {
           (S.mbPostSize || '6x6') + ' Posts',
           (S.eavePS || Q.eavePS || 10) + "' O/C",
           (Q.truss === 'Steel' ? 'Steel Trusses' : 'Wood Trusses'),
-          pitch(Q.pitch) + ' Pitch', oh()].join(' -- '));
+          pitch(Q.pitch) + ' Pitch']
+         .concat(Q.truss === 'Steel' ? [] : [(S.trussSpacing || 5) + "' O/C"])
+         .concat([oh()]).join(' -- '));
 
   var ext = null;
   sheds.filter(function(x){ return x.type === 'gable'; }).forEach(function(sd){
@@ -74902,7 +74925,9 @@ window.buildContractLines = function() {
     L.push([sd.l + 'x' + sd.w + ' Gable Extension',
             (S.ssPostSize || '6x6') + ' Posts',
             (Q.truss === 'Steel' ? 'Steel truss' : 'Wood truss'),
-            pitch(sd.gablePitch || Q.pitch) + ' pitch', oh()].join(' -- '));
+            pitch(sd.gablePitch || Q.pitch) + ' pitch']
+           .concat(Q.truss === 'Steel' ? [] : [(S.trussSpacing || 5) + "' O/C"])
+           .concat([oh()]).join(' -- '));
   });
 
   sheds.filter(function(x){ return x.type === 'leanto'; }).forEach(function(sd){
@@ -74916,7 +74941,8 @@ window.buildContractLines = function() {
                  + ' will be ' + (ps + rem) + "'"
                : ps + "' O/C");
     b.push(pitch(sd.ltPitch || 2) + ' pitch');
-    b.push(Q.truss === 'Steel' ? 'steel truss' : 'wood truss');
+    if (shedIsWood(sd)) { b.push('wood rafter framed'); b.push(rafterOC()); }
+    else                  b.push('steel truss');
     b.push(oh().toLowerCase());
     var fin = [];
     if (!sd.noSkirt) fin.push('skirting');
@@ -74982,7 +75008,15 @@ window.buildContractLines = function() {
 
   // Posts and concrete. A gable extension is poured as one slab with the main
   // building, so it is described that way rather than as two pours.
-  var setting = yn(S.postsOnTop) ? 'Posts on top of slab' : 'Posts in-ground';
+  var setting;
+  if (yn(S.postsOnTop)) {
+    setting = 'Posts on top of slab -- '
+            + (S.postBaseType === 'perma' ? 'Perma-Columns' : 'heavy duty brackets');
+  } else if (yn(S.wetSetPosts)) {
+    setting = 'Posts wet set';
+  } else {
+    setting = 'Posts in-ground';
+  }
   var areas = [];
   sheds.forEach(function(sd, i){
     var key = i === 0 ? 'ssConcrete' : ('ss' + (i+1) + 'Concrete');
@@ -75005,7 +75039,26 @@ window.buildContractLines = function() {
             + areas.join(' and ')
           : ''));
 
-  L.push('Roof/Trim: ' + ((c.colors||{}).roof || '') + ' -- Walls: ' + ((c.colors||{}).wall || ''));
+  var _x = c.extras || {};
+  if (yn(S.wainscot) || _x.wainscot) {
+    // Wainscot is 4' throughout; per-wall flags name the walls when it is not all round.
+    var wsWalls = (c.walls || []).filter(function(w){ return w.wainscot; })
+                                 .map(function(w){ return w.id; });
+    var wsCol = (c.colors || {}).wainscot || '';
+    L.push("4' wainscot"
+           + (wsWalls.length && wsWalls.length < (c.walls || []).length
+                ? ' on ' + wsWalls.join(' and ') + (wsWalls.length > 1 ? ' walls' : ' wall') : '')
+           + (wsCol ? ' -- ' + wsCol : ''));
+  }
+  if (_x.cupolaOn) {
+    var cq = parseInt(_x.cupolaQty, 10) || 1;
+    L.push('(' + cq + ') ' + (_x.cupolaSize || 24) + '" cupola' + (cq > 1 ? 's' : ''));
+  }
+  if (yn(S.widowsPeak)) L.push("Widow's peak" + (yn(S.widowsPeakCypress) ? ' -- cypress' : ''));
+
+  L.push('Roof/Trim: ' + ((c.colors||{}).roof || '') + ' -- Walls: ' + ((c.colors||{}).wall || '')
+         + ((yn(S.wainscot) || _x.wainscot) && (c.colors||{}).wainscot
+              ? ' -- Wainscot: ' + c.colors.wainscot : ''));
 
   if (yn(S.gutters)) {
     var ds = 4;
@@ -75025,7 +75078,7 @@ window.openContractLines = function() {
   if (document.getElementById('ctrWrap')) return;
   var cur = (window._contractOverride != null)
           ? window._contractOverride
-          : window.buildContractLines().join('\n');
+          : window.buildContractLines(window._matActiveKey).join('\n');
   var hdr = (window.CONTRACT_LINES || {}).header || 'CONTRACTED BARN SALE';
   var w = document.createElement('div');
   w.id = 'ctrWrap';
@@ -75078,7 +75131,7 @@ window.saveContractLines = function(){
 window.resetContractLines = function(){
   window._contractOverride = null;
   var b = document.getElementById('ctrBox');
-  if (b) b.value = window.buildContractLines().join('\n');
+  if (b) b.value = window.buildContractLines(window._matActiveKey).join('\n');
   var st = document.getElementById('ctrStatus');
   if (st) { st.textContent = 'Rewritten from the job.'; st.style.color = 'var(--gold)'; }
 };
@@ -75340,7 +75393,7 @@ window.exportMaterialCSV = function(buildType, labelStr) {
     // The contract description, as COM lines above the parts, so the ordering
     // software receives it instead of it being typed in by hand.
     try {
-      var _cl = window.contractLinesForExport();
+      var _cl = window.contractLinesForExport(buildType);
       if (_cl.length) {
         var _hdr = (window.CONTRACT_LINES || {}).header || 'CONTRACTED BARN SALE';
         var _pre = [{ category:'Contract', description:_hdr, sku:'CONTRACT',
