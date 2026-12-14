@@ -31243,7 +31243,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M277-1214';
+window.SAUCE_BUILD = 'M278-1214';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -57718,6 +57718,30 @@ window.fieldLocatedNote = function() {
     return { changed: changed, added: added, same: same };
   };
 
+  // Pasting the whole inventory is a replace in everything but name: the parts
+  // the catalogue dropped are still sitting in the price list. Removing them is
+  // offered, never assumed, and never without saying which ones - deleting a
+  // SKU the calculator still asks for silently shorts every quote that uses it.
+  window.pricePasteRetired = function(rows) {
+    var tbl = (window.SauceMaterials && window.SauceMaterials._priceTable) || {};
+    var have = {};
+    rows.forEach(function(r){ have[r.sku] = 1; });
+    var gone = Object.keys(tbl).filter(function(k){ return !have[String(k).toUpperCase()]; });
+
+    // Anything the building on screen actually prices is called out by name.
+    var used = {};
+    try {
+      ['woodOH','woodNoOH','steel','stud','cypress','metalBB'].forEach(function(t){
+        var c = window.SauceMaterials.calculate(t);
+        ((c && c.items) || []).forEach(function(i){
+          if (i && i.sku) used[String(i.sku).trim().toUpperCase()] = 1;
+        });
+      });
+    } catch(e) {}
+    var inUse = gone.filter(function(k){ return used[String(k).toUpperCase()]; });
+    return { gone: gone, inUse: inUse };
+  };
+
   window.openPricePaste = function() {
     if (document.getElementById('pricePasteWrap')) return;
     var w = document.createElement('div');
@@ -57745,6 +57769,12 @@ window.fieldLocatedNote = function() {
       +     'line-height:1.5;resize:vertical;outline:none;"></textarea>'
       +   '<div id="pricePasteInfo" style="margin-top:10px;font-size:11px;color:#8f8f8f;'
       +     'line-height:1.6;min-height:18px;"></div>'
+      +   '<label id="pricePasteRetireRow" style="display:none;align-items:flex-start;gap:7px;'
+      +     'margin-top:10px;padding:9px 11px;border-radius:9px;cursor:pointer;'
+      +     'border:1px solid rgba(239,68,68,.30);background:rgba(239,68,68,.07);">'
+      +     '<input type="checkbox" id="pricePasteRetire" style="accent-color:#ef4444;margin-top:1px;">'
+      +     '<span id="pricePasteRetireTxt" style="font-size:11px;color:#c8c8c8;line-height:1.5;"></span>'
+      +   '</label>'
       +   '<div style="display:flex;gap:8px;margin-top:12px;align-items:center;">'
       +     '<button id="pricePasteApply" disabled onclick="applyPricePaste()" '
       +       'style="padding:9px 15px;border-radius:9px;border:1px solid rgba(var(--gold-rgb),.45);'
@@ -57820,6 +57850,34 @@ window.fieldLocatedNote = function() {
            + (d.changed.length - window.PRICE_PASTE.maxPreview).toLocaleString('en-US') + ' more\u2026</div>';
     }
     info.innerHTML = h;
+
+    // Only worth offering on a paste big enough to be the whole catalogue.
+    var row = document.getElementById('pricePasteRetireRow');
+    var cb  = document.getElementById('pricePasteRetire');
+    var txt = document.getElementById('pricePasteRetireTxt');
+    window._pricePasteGone = null;
+    if (row && p.rows.length >= 500) {
+      var ret = window.pricePasteRetired(p.rows);
+      window._pricePasteGone = ret.gone;
+      if (ret.gone.length) {
+        row.style.display = 'flex';
+        var t = '<b>Also remove the ' + ret.gone.length.toLocaleString('en-US')
+              + ' SKU' + (ret.gone.length === 1 ? '' : 's') + ' not in this paste.</b><br>'
+              + 'Leave this off and they stay at their current price. Tick it only if '
+              + 'this paste is the whole catalogue.';
+        if (ret.inUse.length) {
+          t += '<br><span style="color:#ef4444;font-weight:800;">Careful \u2014 '
+             + ret.inUse.length + ' of them ' + (ret.inUse.length === 1 ? 'is' : 'are')
+             + ' priced by the building on screen: ' + ret.inUse.slice(0,6).join(', ')
+             + (ret.inUse.length > 6 ? ' and ' + (ret.inUse.length - 6) + ' more' : '')
+             + '. Removing ' + (ret.inUse.length === 1 ? 'it' : 'them')
+             + ' will short every quote that uses ' + (ret.inUse.length === 1 ? 'it' : 'them')
+             + '.</span>';
+        }
+        txt.innerHTML = t;
+      } else { row.style.display = 'none'; if (cb) cb.checked = false; }
+    } else if (row) { row.style.display = 'none'; if (cb) cb.checked = false; }
+
     btn.disabled = false; btn.style.opacity = '1';
   }
 
@@ -57830,10 +57888,15 @@ window.fieldLocatedNote = function() {
     if (_previewBlocked('a price update')) return;
     var co = _companyKey();
     var d  = window.pricePasteDiff(rows);
+    var retireOn = !!(document.getElementById('pricePasteRetire') || {}).checked;
+    var gone = retireOn ? (window._pricePasteGone || []) : [];
     if (!confirm('Update ' + rows.length.toLocaleString('en-US') + ' SKU price'
         + (rows.length === 1 ? '' : 's') + ' for ' + co + '?\n\n'
         + d.changed.length + ' change, ' + d.added.length + ' new, ' + d.same + ' already correct.\n\n'
-        + 'Nothing else in the price list is touched.')) return;
+        + (gone.length
+            ? 'AND REMOVE ' + gone.length.toLocaleString('en-US')
+              + ' SKUs that are not in this paste. This cannot be undone from here.'
+            : 'Nothing else in the price list is touched.'))) return;
     var btn = document.getElementById('pricePasteApply');
     if (btn) { btn.disabled = true; btn.style.opacity = '.45'; }
     if (st) { st.textContent = 'Saving\u2026'; st.style.color = 'var(--gold)'; }
@@ -57852,11 +57915,29 @@ window.fieldLocatedNote = function() {
           if (st) st.textContent = 'Saving ' + sent.toLocaleString('en-US')
                                  + ' of ' + payload.length.toLocaleString('en-US') + '\u2026';
         }
+        // Retire what the catalogue dropped, once the new prices are safely in.
+        if (gone.length) {
+          var dc = 0;
+          for (var g = 0; g < gone.length; g += 150) {
+            var part = gone.slice(g, g + 150).map(function(k){
+              return '"' + String(k).replace(/"/g, '') + '"';
+            }).join(',');
+            await sbFetch('inventory?company_id=eq.' + encodeURIComponent(co)
+                          + '&sku=in.(' + encodeURIComponent(part) + ')',
+                          { method:'DELETE', headers:{ 'Prefer':'return=minimal' } });
+            dc += Math.min(150, gone.length - g);
+            if (st) st.textContent = 'Removing ' + dc.toLocaleString('en-US')
+                                   + ' of ' + gone.length.toLocaleString('en-US') + '\u2026';
+          }
+        }
+
         // Straight back into the live price table, so the strip moves now.
         if (typeof loadInventoryPricing === 'function') await loadInventoryPricing();
         if (typeof clearCachedPriceTables === 'function') { try { clearCachedPriceTables(); } catch(e){} }
         try { updateStripFromLocalCalc(); } catch(e) {}
-        if (st) { st.textContent = sent.toLocaleString('en-US') + ' prices updated.'; st.style.color = '#86efac'; }
+        if (st) { st.textContent = sent.toLocaleString('en-US') + ' prices updated'
+                   + (gone.length ? ', ' + gone.length.toLocaleString('en-US') + ' removed' : '')
+                   + '.'; st.style.color = '#86efac'; }
         try { window.setRatesStatus(sent.toLocaleString('en-US') + ' SKU prices updated for ' + co + '.', '#86efac'); } catch(e) {}
         setTimeout(window.closePricePaste, 900);
       } catch(err) {
