@@ -11699,6 +11699,9 @@ function serializeConfig() {
     matListOverrides: window._matListOverrides ? JSON.parse(JSON.stringify(window._matListOverrides)) : {},
     redIron: window._redIron ? JSON.parse(JSON.stringify(window._redIron)) : null,
     salesFields: {
+      trussRuns:     (window.TRUSS_RUNS && window.TRUSS_RUNS.on)
+                       ? JSON.parse(JSON.stringify(window.TRUSS_RUNS)) : null,
+      contractLines: (window._contractOverride != null) ? window._contractOverride : null,
       name:      (document.getElementById('st_name')||{}).value||'',
       phone:     (document.getElementById('st_phone')||{}).value||'',
       email:     (document.getElementById('st_email')||{}).value||'',
@@ -11988,6 +11991,10 @@ function restoreConfig(cfg) {
       var conOn = !!cfg.extras.concreteOn || !!_hasConcreteData;
       // exConcrete element doesn't exist in DOM — display is controlled by concreteOpts visibility only
       var conOpts=document.getElementById('concreteOpts'); if(conOpts) conOpts.style.display=conOn?'':'none';
+      try {
+        var _cls = (cfg.salesFields || {}).contractLines;
+        window._contractOverride = (_cls != null && String(_cls).trim()) ? _cls : null;
+      } catch(e) {}
       try {
         var _tr = (cfg.salesFields || {}).trussRuns;
         window.TRUSS_RUNS = (_tr && _tr.runs && _tr.runs.length)
@@ -31243,7 +31250,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M281-1214';
+window.SAUCE_BUILD = 'M284-1214';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -40146,6 +40153,7 @@ function buildPricePayload(calcType) {
       roofPitch612: (document.getElementById('sf_pitch612') && document.getElementById('sf_pitch612').checked) ? 'Yes' : 'No',
       trussRuns:    (window.TRUSS_RUNS && window.TRUSS_RUNS.on)
                       ? JSON.parse(JSON.stringify(window.TRUSS_RUNS)) : null,
+      contractLines: (window._contractOverride != null) ? window._contractOverride : null,
       scissorTruss: !!(document.getElementById('st_scissorTruss')||{}).checked ? 'Yes' : 'No',
       atticTruss:   !!(document.getElementById('st_atticTruss')||{}).checked   ? 'Yes' : 'No',
       standingSeam: (document.getElementById('st_standingSeam') && document.getElementById('st_standingSeam').checked) ? 'Yes' : 'No',
@@ -64991,12 +64999,21 @@ window.openMaterialsModal = function(initialTab) {
     window.exportMaterialCSV(activeKey, t ? t.label : activeKey);
   };
 
+  var ctrBtn = document.createElement('button');
+  ctrBtn.textContent = 'Contract Description';
+  ctrBtn.title = 'The COM lines that head the export';
+  ctrBtn.style.cssText = 'flex:1;padding:10px;border-radius:8px;border:1px solid #5e5e5e;'
+    + 'background:rgba(255,255,255,.06);color:#c8c8c8;font-size:12px;font-weight:700;'
+    + 'cursor:pointer;font-family:Outfit,sans-serif;';
+  ctrBtn.onclick = function() { window.openContractLines(); };
+
   var closeBtn = document.createElement('button');
   closeBtn.textContent = 'Close';
   closeBtn.style.cssText = 'flex:1;padding:10px;border-radius:8px;border:1px solid rgba(255,255,255,.1);background:transparent;color:#888;font-size:12px;font-weight:700;cursor:pointer;font-family:Outfit,sans-serif;';
   closeBtn.onclick = window.closeMaterialsModal;
 
   footerRow.appendChild(exportBtn);
+  footerRow.appendChild(ctrBtn);
   footerRow.appendChild(closeBtn);
   panel.appendChild(footerRow);
 
@@ -74781,6 +74798,7 @@ function onColorCodeChange() {
 
 // Category → CSV section header label mapping
 var CSV_SECTION_MAP = {
+  'Contract': 'CONTRACT',
   'Interior Loft':         'LOFT',
   'Interior Walls':        'INT-WALLS',
   'Yard':                  'YARD',
@@ -74840,6 +74858,242 @@ function getInventoryDesc(sku) {
   return dt[(sku || '').toUpperCase()] || dt[sku] || '';
 }
 
+// ── CONTRACT DESCRIPTION LINES ────────────────────────────────────────────
+// The plain-English block that has to be typed into the ordering software above
+// the parts. Everything in it is already in the job, so it is written from the
+// configuration and then left open to edit - the wording is the salesman's.
+window.CONTRACT_LINES = window.CONTRACT_LINES || { header: 'CONTRACTED BARN SALE' };
+
+// The edited block when the salesman has touched it, otherwise freshly written
+// from the configuration. One line per row.
+window.contractLinesForExport = function() {
+  var ov = window._contractOverride;
+  if (ov != null) {
+    return String(ov).split(/\r?\n/).map(function(x){ return x.trim(); })
+                     .filter(function(x){ return x.length; });
+  }
+  try { return window.buildContractLines(); } catch(e) { return []; }
+};
+
+window.buildContractLines = function() {
+  var Q = window._Q || {}, S = {}, c = {};
+  try { c = serializeConfig(); S = c.salesFields || {}; } catch(e) { return []; }
+  var sheds = c.sheds || [], L = [];
+  function yn(v){ return v === true || v === 'Yes'; }
+  function pitch(p){ return (p || 4) + '/12'; }
+  function oh(){ return (Q.oh > 0) ? (Q.oh + '" O/H') : 'No O/H'; }
+  function wallLen(id){ return (id === 'left' || id === 'right') ? (Q.l||0) : (Q.w||0); }
+  function isGableWall(id){ return id === 'front' || id === 'back'; }
+
+  var walls = c.walls || [];
+  var enc = walls.filter(function(w){ return w.encl === 'enclosed'; }).length;
+  var word = enc === walls.length && walls.length ? 'Enclosed'
+           : enc === 0 ? 'Open' : 'Partially Enclosed';
+
+  L.push([word + ' Pole Barn', Q.w + 'x' + Q.l + 'x' + Q.h,
+          (S.mbPostSize || '6x6') + ' Posts',
+          (S.eavePS || Q.eavePS || 10) + "' O/C",
+          (Q.truss === 'Steel' ? 'Steel Trusses' : 'Wood Trusses'),
+          pitch(Q.pitch) + ' Pitch', oh()].join(' -- '));
+
+  var ext = null;
+  sheds.filter(function(x){ return x.type === 'gable'; }).forEach(function(sd){
+    if (!ext) ext = sd;
+    L.push([sd.l + 'x' + sd.w + ' Gable Extension',
+            (S.ssPostSize || '6x6') + ' Posts',
+            (Q.truss === 'Steel' ? 'Steel truss' : 'Wood truss'),
+            pitch(sd.gablePitch || Q.pitch) + ' pitch', oh()].join(' -- '));
+  });
+
+  sheds.filter(function(x){ return x.type === 'leanto'; }).forEach(function(sd){
+    var b = ['(1) ' + sd.w + 'x' + sd.l + ' side shed'];
+    var run = wallLen(sd.wall), over = (sd.l || 0) - run;
+    if (over > 0) b.push("covering " + run + "' eave of main building and " + over
+                         + "' eave of " + (ext ? 'gable extension' : 'extension'));
+    b.push((S.ssPostSize || '6x6') + ' posts');
+    var ps = sd.gablePS || 10, rem = (sd.l || 0) % ps;
+    b.push(rem ? ps + "' O/C except last bay" + (over > 0 ? ' on gable extension' : '')
+                 + ' will be ' + (ps + rem) + "'"
+               : ps + "' O/C");
+    b.push(pitch(sd.ltPitch || 2) + ' pitch');
+    b.push(Q.truss === 'Steel' ? 'steel truss' : 'wood truss');
+    b.push(oh().toLowerCase());
+    var fin = [];
+    if (!sd.noSkirt) fin.push('skirting');
+    var ew = sd.enclWalls || [];
+    if (ew.indexOf('gable1') >= 0 || ew.indexOf('gable2') >= 0) fin.push('upper gable');
+    if (fin.length) b.push(fin.join(' and '));
+    L.push(b.join(' -- '));
+  });
+
+  // Garage doors, grouped, with where they sit when they are plainly centred.
+  var gd = {};
+  (c.doors || []).forEach(function(d){
+    var where = '';
+    var wl = wallLen(d.wall);
+    if (wl && Math.abs(((d.offset||0) + (d.w||0)/2) - wl/2) < 1)
+      where = 'centered on ' + (isGableWall(d.wall) ? 'gable end' : 'eave side');
+    var k = [d.size || ((d.w||0)+'x'+(d.h||0)), d.insulated ? 'Insulated' : '',
+             (d.doorColor||'').toLowerCase(), where].join('|');
+    gd[k] = (gd[k] || 0) + 1;
+  });
+  Object.keys(gd).forEach(function(k){
+    var p = k.split('|');
+    var t = '(' + gd[k] + ') ' + p[0] + ' ' + (p[1] ? p[1] + ' ' : '')
+          + (p[2] ? p[2] + ' ' : '') + 'garage door';
+    if (p[3]) t += ' -- ' + p[3];
+    if (yn(S.gdWindows)) t += ' -- with window inserts';
+    L.push(t);
+  });
+
+  var wd = {};
+  (c.walkDoors || []).forEach(function(d){ wd[d.type] = (wd[d.type] || 0) + 1; });
+  Object.keys(wd).forEach(function(t){
+    var col = /BLACK/i.test(t) ? 'black ' : /WHITE/i.test(t) ? 'white ' : '';
+    var gl  = /1\/2 GLASS/i.test(t) ? ' with 1/2 glass'
+            : /FULL ?VIEW/i.test(t) ? ' full view'
+            : /GLASS|LITE/i.test(t) ? ' with glass' : '';
+    L.push('(' + wd[t] + ') ' + col + '3/0 walkdoors' + gl + ' -- field located');
+  });
+
+  var wn = {};
+  (c.windows || []).forEach(function(w){
+    var k = (w.type||'') + '|' + (w.grids ? 'grids' : 'no grids');
+    wn[k] = (wn[k] || 0) + 1;
+  });
+  Object.keys(wn).forEach(function(k){
+    var p = k.split('|');
+    var sz = /33/.test(p[0]) ? '3x3' : /30/.test(p[0]) ? '3x0' : '';
+    var col = /BL/.test(p[0]) ? 'black ' : '';
+    L.push('(' + wn[k] + ') ' + col + (sz ? sz + ' ' : '') + 'windows -- ' + p[1] + ' -- field located');
+  });
+
+  if (S.insulation && S.insulation !== 'None') {
+    var where = [];
+    if (S.insulRoof)  where.push('roof');
+    if (S.insulWalls) where.push('walls');
+    var t = 'Reflective insulation ';
+    if (where.length === 1 && where[0] === 'roof' && S.insulShedRoof)
+      t += 'only on roof of ' + (ext ? 'gable extension and ' : '') + 'side shed';
+    else t += 'on ' + (where.join(' and ') || 'roof')
+            + (S.insulShedRoof ? ' and side shed roof' : '');
+    L.push(t);
+  }
+
+  // Posts and concrete. A gable extension is poured as one slab with the main
+  // building, so it is described that way rather than as two pours.
+  var setting = yn(S.postsOnTop) ? 'Posts on top of slab' : 'Posts in-ground';
+  var areas = [];
+  sheds.forEach(function(sd, i){
+    var key = i === 0 ? 'ssConcrete' : ('ss' + (i+1) + 'Concrete');
+    if (yn(S[key]) && sd.type === 'leanto') areas.push(sd.w + 'x' + sd.l + ' side shed');
+  });
+  if (S.mainConcrete && S.mainConcrete !== 'None') {
+    var mw = Q.w, ml = Q.l, extIncluded = false;
+    sheds.forEach(function(sd, i){
+      if (sd.type !== 'gable') return;
+      var key = i === 0 ? 'ssConcrete' : ('ss' + (i+1) + 'Concrete');
+      if (!yn(S[key])) return;
+      extIncluded = true;
+      if (sd.wall === 'front' || sd.wall === 'back') ml += (sd.w || 0);
+      else mw += (sd.w || 0);
+    });
+    areas.push(mw + 'x' + ml + ' main building' + (extIncluded ? ' and gable extension' : ''));
+  }
+  L.push(setting + (areas.length
+          ? ' -- ' + (S.mainConcrete && S.mainConcrete !== 'None' ? S.mainConcrete + '" concrete for ' : '')
+            + areas.join(' and ')
+          : ''));
+
+  L.push('Roof/Trim: ' + ((c.colors||{}).roof || '') + ' -- Walls: ' + ((c.colors||{}).wall || ''));
+
+  if (yn(S.gutters)) {
+    var ds = 4;
+    try {
+      var g = (window.SauceMaterials.calculate().items || []).filter(function(i){
+        return /gutter/i.test(i.description || ''); })[0];
+      var m = g && /DS:\s*(\d+)\s*x/i.exec(g.detail || '');
+      if (m) ds = parseInt(m[1], 10);
+    } catch(e) {}
+    L.push('Gutters and downspouts for both eaves and downspouts on (' + ds + ') corners');
+  }
+
+  return L;
+};
+
+window.openContractLines = function() {
+  if (document.getElementById('ctrWrap')) return;
+  var cur = (window._contractOverride != null)
+          ? window._contractOverride
+          : window.buildContractLines().join('\n');
+  var hdr = (window.CONTRACT_LINES || {}).header || 'CONTRACTED BARN SALE';
+  var w = document.createElement('div');
+  w.id = 'ctrWrap';
+  w.style.cssText = 'position:fixed;inset:0;z-index:9960;background:rgba(0,0,0,.72);'
+    + 'backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:20px;';
+  w.innerHTML =
+      '<div style="width:min(820px,96vw);max-height:92vh;overflow:auto;background:#2b2b2b;'
+    +   'border:1px solid rgba(var(--gold-rgb),.30);border-radius:14px;padding:18px 20px;'
+    +   'font-family:Outfit,sans-serif;">'
+    +   '<div style="display:flex;align-items:center;gap:10px;margin-bottom:4px;">'
+    +     '<div style="font-size:15px;font-weight:900;color:var(--gold);">Contract Description</div>'
+    +     '<div style="margin-left:auto;cursor:pointer;color:#8f8f8f;font-size:18px;line-height:1;" '
+    +       'onclick="closeContractLines()">&times;</div>'
+    +   '</div>'
+    +   '<div style="font-size:11px;color:#8f8f8f;line-height:1.5;margin-bottom:10px;">'
+    +     'Written from this job. Edit anything you like \u2014 one line per row. These go '
+    +     'out as COM lines at the top of the material export, above the parts.'
+    +   '</div>'
+    +   '<div style="font-size:11px;font-weight:800;color:#ef4444;margin-bottom:6px;">' + hdr + '</div>'
+    +   '<textarea id="ctrBox" rows="13" style="width:100%;box-sizing:border-box;padding:10px;'
+    +     'border-radius:9px;border:1px solid rgba(var(--gold-rgb),.25);'
+    +     'background:rgba(255,255,255,.05);color:#e2e8f0;font-size:12px;line-height:1.65;'
+    +     'font-family:ui-monospace,Menlo,Consolas,monospace;resize:vertical;outline:none;"></textarea>'
+    +   '<div style="display:flex;gap:8px;margin-top:12px;align-items:center;">'
+    +     '<button onclick="saveContractLines()" style="padding:9px 15px;border-radius:9px;'
+    +       'border:1px solid rgba(var(--gold-rgb),.45);background:rgba(var(--gold-rgb),.12);'
+    +       'color:var(--gold);font-size:12px;font-weight:900;cursor:pointer;'
+    +       'font-family:Outfit,sans-serif;">Save</button>'
+    +     '<button onclick="copyContractLines()" style="padding:9px 15px;border-radius:9px;'
+    +       'border:1px solid #5e5e5e;background:rgba(255,255,255,.06);color:#c8c8c8;'
+    +       'font-size:12px;font-weight:700;cursor:pointer;font-family:Outfit,sans-serif;">Copy</button>'
+    +     '<button onclick="resetContractLines()" style="padding:9px 15px;border-radius:9px;'
+    +       'border:1px solid #5e5e5e;background:rgba(255,255,255,.06);color:#c8c8c8;'
+    +       'font-size:12px;font-weight:700;cursor:pointer;font-family:Outfit,sans-serif;">Rewrite from job</button>'
+    +     '<div id="ctrStatus" style="font-size:11px;color:#8f8f8f;"></div>'
+    +   '</div>'
+    + '</div>';
+  document.body.appendChild(w);
+  document.getElementById('ctrBox').value = cur;
+};
+window.closeContractLines = function(){
+  var w = document.getElementById('ctrWrap'); if (w) w.remove();
+};
+window.saveContractLines = function(){
+  var b = document.getElementById('ctrBox'); if (!b) return;
+  window._contractOverride = b.value;
+  var st = document.getElementById('ctrStatus');
+  if (st) { st.textContent = 'Saved with this job.'; st.style.color = '#86efac'; }
+};
+window.resetContractLines = function(){
+  window._contractOverride = null;
+  var b = document.getElementById('ctrBox');
+  if (b) b.value = window.buildContractLines().join('\n');
+  var st = document.getElementById('ctrStatus');
+  if (st) { st.textContent = 'Rewritten from the job.'; st.style.color = 'var(--gold)'; }
+};
+window.copyContractLines = function(){
+  var b = document.getElementById('ctrBox'); if (!b) return;
+  var st = document.getElementById('ctrStatus');
+  try {
+    navigator.clipboard.writeText(b.value);
+    if (st) { st.textContent = 'Copied.'; st.style.color = '#86efac'; }
+  } catch(e) {
+    b.select();
+    if (st) { st.textContent = 'Selected \u2014 press Ctrl+C.'; st.style.color = 'var(--gold)'; }
+  }
+};
+
 function buildCSV(items) {
   var CATEGORY_ORDER = [
     'Cypress Gable Extension',
@@ -74865,6 +75119,9 @@ function buildCSV(items) {
   // Sort categories by checklist rank (min sheet line of items in that category)
   function _catRank(c){ var arr=catMap[c]||[]; var m=99999; for(var i=0;i<arr.length;i++){ var r=(typeof window._checklistRank==='function')?window._checklistRank(arr[i]):999; if(r<m)m=r; } return m; }
   catOrder.sort(function(a, b) {
+    // The contract description heads the document, whatever the parts rank.
+    if (a === 'Contract') return -1;
+    if (b === 'Contract') return 1;
     var ai=_catRank(a), bi=_catRank(b);
     return ai !== bi ? ai - bi : a.localeCompare(b);
   });
@@ -75079,6 +75336,21 @@ window.exportMaterialCSV = function(buildType, labelStr) {
         exportItems.splice(at + k, 0, row);
       });
     })();
+
+    // The contract description, as COM lines above the parts, so the ordering
+    // software receives it instead of it being typed in by hand.
+    try {
+      var _cl = window.contractLinesForExport();
+      if (_cl.length) {
+        var _hdr = (window.CONTRACT_LINES || {}).header || 'CONTRACTED BARN SALE';
+        var _pre = [{ category:'Contract', description:_hdr, sku:'CONTRACT',
+                      quantity:1, detail:'' }];
+        _cl.forEach(function(t){
+          _pre.push({ category:'Contract', description:t, sku:'COM', quantity:0, detail:'' });
+        });
+        exportItems = _pre.concat(exportItems);
+      }
+    } catch(e) { console.warn('[CSV Export] contract lines:', e); }
 
     var csv = buildCSV(exportItems);
 
