@@ -31243,7 +31243,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M278-1214';
+window.SAUCE_BUILD = 'M281-1214';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -52895,7 +52895,7 @@ window.COMWA_TEXT = "We've estimated these materials as a courtesy based on the 
           }
           if (_sl.peakSku && !_has(_sl.peakSku)) {
             res.items.push({
-              category: 'Accessories',
+              category: 'Hardware',
               description: 'STM Peak Sign',
               sku: _sl.peakSku,
               quantity: _sl.peakQty,
@@ -64567,14 +64567,45 @@ window.openMaterialsModal = function(initialTab) {
 
     var grandTotal = 0;
 
+    // The over-run is a percentage of everything, so the total has to be known
+    // before the first line is drawn in order to show it inside Hardware and
+    // carry it in that section's own subtotal.
+    var _mftPct = 0;
+    try { _mftPct = window.markupPct() || 0; } catch(e) {}
+    var _preTotal = 0;
+    catKeys.forEach(function(c){
+      cats[c].forEach(function(it){
+        var lt = calcLineTotal(it, lineUnit(it));
+        if (lt != null) _preTotal += lt;
+      });
+    });
+    _preTotal += (window._materialAdders || []).reduce(function(s2,a){ return s2 + (a.amount||0); }, 0);
+    var _mftAmt = _preTotal * (_mftPct / 100);
+    // Last section that maps to the hardware end of the sheet, so it lands
+    // under the roofing sealant rather than in the middle of the list.
+    var _mftCat = (_mftAmt > 0 && cats['Hardware']) ? 'Hardware' : null;
+    var _peakSku = 'STMPEAK';
+    try { _peakSku = ((window.STANDARD_LINES || {}).peakSku || 'STMPEAK'); } catch(e) {}
+    function _isPeak(it){
+      return String((it && it.sku) || '').toUpperCase() === String(_peakSku).toUpperCase();
+    }
+
     catKeys.forEach(function(cat) {
       if (ov.order[cat]) { var _o=ov.order[cat]; cats[cat].sort(function(a,b){ var ia=_o.indexOf(a._key); var ib=_o.indexOf(b._key); if(ia===-1)ia=999; if(ib===-1)ib=999; return ia-ib; }); }
+      // Checklist rank drops the peak sign into the middle of the hardware.
+      // It belongs on the end, under the over-run, as it prints on the export.
+      if (cat === 'Hardware' && !ov.order[cat]) {
+        for (var _pi = 0; _pi < cats[cat].length; _pi++) {
+          if (_isPeak(cats[cat][_pi])) { cats[cat].push(cats[cat].splice(_pi, 1)[0]); break; }
+        }
+      }
       var catTotal = 0;
       // Pre-calculate category total
       cats[cat].forEach(function(item) {
         var lt = calcLineTotal(item, lineUnit(item));
         if (lt != null) catTotal += lt;
       });
+      if (cat === _mftCat) catTotal += _mftAmt;
 
       var catLabel = document.createElement('div');
       catLabel.style.cssText = 'display:flex;justify-content:space-between;align-items:center;font-size:9px;font-weight:800;text-transform:uppercase;letter-spacing:1.5px;color:' + t.color + ';opacity:.8;margin:14px 0 6px;';
@@ -64594,7 +64625,30 @@ window.openMaterialsModal = function(initialTab) {
       catLabel.appendChild(catTotalEl);
       body.appendChild(catLabel);
 
+      var _mftDrawn = false;
+      function _drawMftRow() {
+        var mRow = document.createElement('div');
+        mRow.style.cssText = 'display:flex;justify-content:space-between;align-items:center;'
+          + 'padding:8px 10px;background:#383838;border-radius:7px;margin-bottom:4px;';
+        mRow.innerHTML =
+            '<div><div style="font-size:' + (isMobile?'11px':'12px') + ';font-weight:700;'
+          +   'color:#f0f3f7;line-height:1.3;">Material Cost Over-run</div>'
+          +   '<div style="font-size:10px;color:#888;margin-top:2px;">' + _mftPct
+          +     '% of materials</div></div>'
+          + '<div style="display:flex;align-items:center;gap:10px;">'
+          +   '<span style="font-size:10px;font-weight:800;color:var(--gold);">LMFT</span>'
+          +   '<span style="font-size:12px;font-weight:800;color:#4ade80;">$'
+          +     _mftAmt.toFixed(2) + '</span>'
+          + '</div>';
+        body.appendChild(mRow);
+        _mftDrawn = true;
+      }
+
       cats[cat].forEach(function(item) {
+        // The over-run goes in above the peak sign, same as the export.
+        if (cat === _mftCat && !_mftDrawn && _isPeak(item)) {
+          _drawMftRow();
+        }
         var unitPrice = lineUnit(item);
         var lineTotal = calcLineTotal(item, unitPrice);
         if (lineTotal != null) grandTotal += lineTotal;
@@ -64816,6 +64870,8 @@ window.openMaterialsModal = function(initialTab) {
         row.appendChild(info); row.appendChild(skuEl); row.appendChild(qtyEl); row.appendChild(priceEl);
         body.appendChild(row);
       });
+
+      if (cat === _mftCat && !_mftDrawn) _drawMftRow();
     });
 
     // Missing price banner — shown above grand total if any SKUs had no price
@@ -64894,15 +64950,15 @@ window.openMaterialsModal = function(initialTab) {
 
     // Grand total
     if (grandTotal > 0) {
-      var mftVal = window.markupPct();
+      var mftVal = _mftPct;
       var mftAmt = grandTotal * (mftVal / 100);
       // The CSV export re-derived its own material total from _priceTable, which
       // is empty in any session that never loaded the price book. Stash the
       // figure shown here so the export bills the number on the screen.
       try { (window._matModalTotals || (window._matModalTotals = {}))[activeKey] = grandTotal; } catch(e) {}
 
-      // MFT line
-      if (mftAmt > 0) {
+      // Only shown down here when there is no Hardware section to carry it.
+      if (mftAmt > 0 && !_mftCat) {
         var mftLine = document.createElement('div');
         mftLine.style.cssText = 'display:flex;justify-content:space-between;align-items:center;padding:7px 10px;background:#383838;border-radius:7px;margin-top:8px;';
         mftLine.innerHTML = '<span style="font-size:11px;color:#888;font-weight:700;">Markup (' + mftVal + '%)</span><span style="font-size:12px;font-weight:800;color:#f0f3f7;">$' + mftAmt.toFixed(2) + '</span>';
@@ -74997,6 +75053,32 @@ window.exportMaterialCSV = function(buildType, labelStr) {
         }
       }
     } catch(mftErr) { console.warn('[CSV Export] MFT error:', mftErr); }
+
+    // Roofing sealant ends the hardware, so the over-run follows it and the
+    // peak sign follows that. Left to the category sort these drift apart,
+    // with the labor and concrete lines landing between them.
+    (function() {
+      function pull(test) {
+        for (var i = 0; i < exportItems.length; i++) {
+          if (test(exportItems[i])) return exportItems.splice(i, 1)[0];
+        }
+        return null;
+      }
+      var peakSku = 'STMPEAK';
+      try { peakSku = (window.STANDARD_LINES || {}).peakSku || 'STMPEAK'; } catch(e) {}
+      var lmft = pull(function(x){ return String(x.sku||'').toUpperCase() === 'LMFT'; });
+      var peak = pull(function(x){ return String(x.sku||'').toUpperCase() === String(peakSku).toUpperCase(); });
+      var tail = [lmft, peak].filter(Boolean);
+      if (!tail.length) return;
+      var at = exportItems.length;
+      for (var j = exportItems.length - 1; j >= 0; j--) {
+        if (String(exportItems[j].category || '') === 'Hardware') { at = j + 1; break; }
+      }
+      tail.forEach(function(row, k) {
+        row.category = 'Hardware';
+        exportItems.splice(at + k, 0, row);
+      });
+    })();
 
     var csv = buildCSV(exportItems);
 
