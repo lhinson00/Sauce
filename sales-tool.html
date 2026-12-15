@@ -31433,7 +31433,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M332-1215';
+window.SAUCE_BUILD = 'M333-1215';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -58279,87 +58279,233 @@ window._vehSlab = function(w, h, l, mat, r){
 window._vehBuild = function(){
   var d = window._3d; if (!d || !d.scene || typeof THREE === 'undefined') return;
   var old = d.scene.getObjectByName('scaleVehicles');
-  if (old) { d.scene.remove(old); }
+  if (old) d.scene.remove(old);
   if (!window.VEH_STATE.on) return;
 
-  var Q = window._Q || {}, Sc = 0.1, v = window._vehSpec(), g = window.VEH_STATE.gap || 3;
-  var fit = window.vehFit();
-  var want = window.VEH_STATE.count > 0 ? window.VEH_STATE.count : fit.total;
-  if (!want || !fit.across) return;
+  var Sc = 0.1, T = THREE;
+  var grp = new T.Group(); grp.name = 'scaleVehicles';
 
-  var grp = new THREE.Group(); grp.name = 'scaleVehicles';
-  var body  = new THREE.MeshLambertMaterial({ color:0xc9ccd2 });
-  var glass = new THREE.MeshLambertMaterial({ color:0x3b4654 });
-  var tyre  = new THREE.MeshLambertMaterial({ color:0x1b1b1b });
+  var MAT = {
+    paint:  new T.MeshPhongMaterial({ color:0xdfe3e8, shininess:55, specular:0x555555 }),
+    paint2: new T.MeshPhongMaterial({ color:0x9aa3ad, shininess:40 }),
+    glass:  new T.MeshPhongMaterial({ color:0x243344, shininess:120, specular:0x99aabb }),
+    trim:   new T.MeshPhongMaterial({ color:0x4a5058, shininess:30 }),
+    tyre:   new T.MeshLambertMaterial({ color:0x15171a }),
+    rim:    new T.MeshPhongMaterial({ color:0xb9bec6, shininess:90 }),
+    green:  new T.MeshPhongMaterial({ color:0x2f6b32, shininess:45 }),
+    red:    new T.MeshPhongMaterial({ color:0x8d2f2f, shininess:45 })
+  };
 
-  function box(w,h,l,mat,x,y,z){
-    var m = new THREE.Mesh(new THREE.BoxGeometry(w*Sc, h*Sc, l*Sc), mat);
-    m.position.set(x*Sc, y*Sc, z*Sc); return m;
+  // Trace a side silhouette and extrude it across the width. This is what
+  // makes the shape read as a vehicle instead of a box: the outline carries
+  // the hood, the windshield rake and the wheel arches.
+  function sidePanel(pts, width, mat, bev){
+    bev = bev == null ? 0.18 : bev;
+    var sh = new T.Shape();
+    pts.forEach(function(p, i){
+      if (i === 0)           sh.moveTo(p[0], p[1]);
+      else if (p[0] === 'Q') sh.quadraticCurveTo(p[1], p[2], p[3], p[4]);
+      else if (p[0] === 'A') sh.absarc(p[1], p[2], p[3], p[4], p[5], p[6]);
+      else                   sh.lineTo(p[0], p[1]);
+    });
+    sh.closePath();
+    var g = new T.ExtrudeGeometry(sh, { depth: Math.max(0.05, width - bev*2),
+      bevelEnabled:true, bevelThickness:bev, bevelSize:bev, bevelSegments:2, curveSegments:10 });
+    g.translate(0, 0, -(width)/2 + bev);
+    g.rotateY(Math.PI/2);
+    g.scale(Sc, Sc, Sc);
+    return new T.Mesh(g, mat);
   }
-  function wheel(x,y,z,r){
-    var m = new THREE.Mesh(new THREE.CylinderGeometry(r*Sc, r*Sc, 0.85*Sc, 14), tyre);
-    m.rotation.z = Math.PI/2; m.position.set(x*Sc, y*Sc, z*Sc); return m;
+  function slabBox(w,h,l,mat,x,y,z){
+    var m = new T.Mesh(new T.BoxGeometry(w*Sc,h*Sc,l*Sc), mat);
+    m.position.set(x*Sc,y*Sc,z*Sc); return m;
+  }
+  function wheelAt(z, r, halfTrack, width){
+    var u = new T.Group();
+    [-halfTrack, halfTrack].forEach(function(x){
+      var t = new T.Mesh(new T.CylinderGeometry(r*Sc, r*Sc, (width||0.9)*Sc, 20), MAT.tyre);
+      t.rotation.z = Math.PI/2; t.position.set(x*Sc, r*Sc, z*Sc); u.add(t);
+      var h = new T.Mesh(new T.CylinderGeometry(r*0.55*Sc, r*0.55*Sc, (width||0.9)*1.04*Sc, 14), MAT.rim);
+      h.rotation.z = Math.PI/2; h.position.set(x*Sc, r*Sc, z*Sc); u.add(h);
+    });
+    return u;
+  }
+  // bottom edge with an arch cut out over each axle
+  function floorWithArches(f, b, yFloor, axles){
+    var seq = [[b, yFloor]];
+    axles.slice().sort(function(a,c){ return c[0]-a[0]; }).forEach(function(a){
+      var ax = a[0], r = a[1] + 0.35;
+      seq.push([ax + r, yFloor]);
+      seq.push(['A', ax, yFloor, r, 0, Math.PI, false]);
+      seq.push([ax - r, yFloor]);
+    });
+    seq.push([f, yFloor]);
+    return seq;
   }
 
-  // One vehicle, nose toward -Z, built around its own origin.
-  function make(spec){
-    var v = spec;
-    var u = new THREE.Group(), L = v.l, W = v.w, H = v.h;
-    var deck = 2.3, r = 1.55;
-    var slab = window._vehSlab;
-    if (v.cab === 'c') {                       // cab chassis with over-cab bunk
-      var cabL = 8.5, boxL = L - cabL;
-      var bx = slab(W, H - deck - 0.5, boxL, body, 0.7);
-      bx.position.set(0, (deck + (H-deck-0.5)/2)*Sc, (L/2 - boxL/2)*Sc); u.add(bx);
-      var cb = slab(W*0.93, 4.4, cabL, body, 0.9);
-      cb.position.set(0, (deck + 2.2)*Sc, (-L/2 + cabL/2)*Sc); u.add(cb);
-      var ws = slab(W*0.86, 1.9, 0.5, glass, 0.15);
-      ws.position.set(0, (deck + 3.5)*Sc, (-L/2 + 0.6)*Sc); u.add(ws);
-      var ob = slab(W*0.98, 3.0, 5.0, body, 0.8);
-      ob.position.set(0, (H - 1.7)*Sc, (-L/2 + cabL - 1.6)*Sc); u.add(ob);
-      // a stripe so it does not read as a blank block
-      var st = slab(W*1.004, 1.1, boxL*0.92, glass, 0.3);
-      st.position.set(0, (deck + (H-deck)*0.62)*Sc, (L/2 - boxL/2)*Sc); u.add(st);
-    } else if (v.cab === 'a') {                // one slab body
-      var ab = slab(W, H - deck, L, body, 0.9);
-      ab.position.set(0, (deck + (H-deck)/2)*Sc, 0); u.add(ab);
-      var aw = slab(W*0.92, 2.6, 0.5, glass, 0.2);
-      aw.position.set(0, (H - 2.2)*Sc, (-L/2 + 0.35)*Sc); u.add(aw);
-      var as = slab(W*1.004, 1.2, L*0.9, glass, 0.3);
-      as.position.set(0, (deck + (H-deck)*0.60)*Sc, 0); u.add(as);
-    } else if (v.cab === 't') {                // trailer with a tongue
-      var hull = slab(W, H - deck - 0.8, L - 5, body, 0.8);
-      hull.position.set(0, (deck + (H-deck-0.8)/2)*Sc, 2.2*Sc); u.add(hull);
-      u.add(box(0.7, 0.45, 5.0, body, 0, (deck - 0.35), -L/2 + 2.4));
-      var rail = slab(W*0.98, 0.5, (L-5)*0.95, glass, 0.15);
-      rail.position.set(0, (H - 0.9)*Sc, 2.2*Sc); u.add(rail);
-    } else if (v.cab === 'f') {                // tractor / combine
-      var rR = Math.min(3.2, H * 0.30), fR = rR * 0.58;
-      var bodyH = H - rR * 2 - 1.2;
-      u.add(box(W * 0.62, bodyH, L * 0.78, body, 0, rR + bodyH / 2, L * 0.04));
-      u.add(box(W * 0.72, rR * 1.7, L * 0.34, body,  0, H - rR * 0.95, L * 0.10));
-      u.add(box(W * 0.68, rR * 1.1, L * 0.30, glass, 0, H - rR * 1.05, L * 0.10));
-      var rx = W / 2 - 0.5;
-      u.add(wheel(-rx, rR, L * 0.26, rR)); u.add(wheel(rx, rR, L * 0.26, rR));
-      u.add(wheel(-rx + 0.6, fR, -L * 0.33, fR)); u.add(wheel(rx - 0.6, fR, -L * 0.33, fR));
-      return u;
-    } else {                                   // pickup / car
-      var cL = L * 0.42;
-      var pb = slab(W, H - deck - 1.3, L, body, 0.8);
-      pb.position.set(0, (deck + (H-deck-1.3)/2)*Sc, 0); u.add(pb);
-      var pc = slab(W*0.88, 1.8, cL, glass, 0.5);
-      pc.position.set(0, (H - 1.1)*Sc, (-L*0.05)*Sc); u.add(pc);
-      r = 1.2; deck = 1.1;
+  var P = {
+    // Class C: cab nose, raked screen, over-cab bunk, tall body
+    classc: function(L,H,W){
+      var f=-L/2, b=L/2, ax=[[f+4.3,1.6],[b-5.0,1.8]];
+      return { col:MAT.paint, axles:ax, track:W/2-0.45, tw:0.95,
+        body:[[f+0.3,2.4],[f+0.3,3.9],[f+1.0,4.6],[f+2.1,4.9],
+              ['Q',f+2.4,5.1,f+2.9,7.1],[f+1.1,7.5],[f+1.1,H-1.1],
+              ['Q',f+1.1,H,f+2.1,H],[b-0.5,H],['Q',b,H,b,H-0.9],[b,2.6]]
+          .concat(floorWithArches(f+0.3, b, 2.4, ax)),
+        glass:[ {z:f+2.55, y:5.4, w:W*0.93, h:2.1, l:0.5, rake:-0.52},
+                {z:f+7.6,  y:6.9, w:W*1.01, h:2.4, l:L*0.40},
+                {z:b-1.0,  y:6.9, w:W*0.88, h:2.2, l:0.4} ],
+        bands:[ {z:L*0.06, y:5.0, w:W*1.012, h:0.9, l:L*0.62, mat:MAT.paint2} ] };
+    },
+    classa: function(L,H,W){
+      var f=-L/2, b=L/2, ax=[[f+4.6,1.75],[b-5.6,1.95]];
+      return { col:MAT.paint, axles:ax, track:W/2-0.45, tw:1.0,
+        body:[[f+0.25,2.6],[f+0.25,4.3],['Q',f+0.25,H-0.4,f+1.7,H-0.1],
+              [b-0.7,H],['Q',b,H,b,H-1.0],[b,2.8]]
+          .concat(floorWithArches(f+0.25, b, 2.6, ax)),
+        glass:[ {z:f+0.55, y:H-3.2, w:W*0.93, h:2.5, l:0.5, rake:-0.22},
+                {z:f+6.5,  y:H-3.1, w:W*1.01, h:2.3, l:L*0.46},
+                {z:b-0.8,  y:H-3.2, w:W*0.9,  h:2.3, l:0.4} ],
+        bands:[ {z:0, y:5.0, w:W*1.012, h:1.1, l:L*0.84, mat:MAT.paint2} ] };
+    },
+    classb: function(L,H,W){
+      var f=-L/2, b=L/2, ax=[[f+3.6,1.4],[b-3.9,1.4]];
+      return { col:MAT.paint, axles:ax, track:W/2-0.4, tw:0.8,
+        body:[[f+0.3,2.0],[f+0.3,3.4],['Q',f+0.6,4.2,f+1.9,4.6],
+              ['Q',f+2.6,5.0,f+3.2,H-0.6],['Q',f+3.3,H,f+4.3,H],
+              [b-0.5,H],['Q',b,H,b,H-0.8],[b,2.2]]
+          .concat(floorWithArches(f+0.3, b, 2.0, ax)),
+        glass:[ {z:f+2.6, y:5.6, w:W*0.9, h:1.9, l:0.5, rake:-0.5},
+                {z:f+6.0, y:6.2, w:W*1.01, h:2.0, l:L*0.42} ] };
+    },
+    // trailered boats: hull profile sitting on a trailer frame
+    pontoon: function(L,H,W){
+      var f=-L/2, b=L/2, ax=[[0.5,1.25],[2.9,1.25]];
+      return { col:MAT.paint, axles:ax, track:W/2-0.5, tw:0.8, deck:true,
+        body:[[f+4.6,3.3],[f+4.0,4.0],[b-0.4,4.1],[b,3.9],[b,3.1],[f+5.0,3.0]],
+        tubes:[{z:0,y:2.4,l:L-6.5,r:1.05,x:W/2-1.3}],
+        rails:[{z:-0.4,y:6.0,w:W*0.98,h:3.6,l:L-7.2}],
+        bimini:{z:1.0,y:H-0.35,w:W*0.95,l:L*0.30},
+        tongue:{z:f+1.2,len:5.0,y:1.5} };
+    },
+    bass: function(L,H,W){
+      var f=-L/2, b=L/2, ax=[[1.2,1.25]];
+      return { col:MAT.paint, axles:ax, track:W/2-0.7, tw:0.8,
+        body:[[f+4.2,2.6],['Q',f+5.6,4.4,f+8.0,4.6],[b-1.6,4.8],[b-1.2,4.4],
+              ['Q',b-1.0,3.4,b-2.2,3.0],[f+5.4,2.4]],
+        glass:[ {z:0.6, y:5.1, w:W*0.62, h:1.1, l:2.2, rake:-0.35} ],
+        motor:{z:b-1.0,y:3.6}, tongue:{z:f+1.0,len:4.4,y:1.3} };
+    },
+    trcab: function(L,H,W){
+      var f=-L/2, b=L/2, ax=[[f+2.9,1.5],[b-3.6,3.1]];
+      return { col:MAT.green, axles:ax, track:W/2-0.65, tw:1.3, split:true,
+        body:[[f+0.6,2.6],[f+0.6,4.7],[f+4.2,5.0],[f+4.4,H-0.9],
+              ['Q',f+4.4,H,f+5.4,H],[b-1.2,H],['Q',b-0.6,H,b-0.6,H-1.2],
+              [b-0.6,5.2],[b,5.0],[b,3.0],[f+5.0,2.8]],
+        glass:[ {z:f+4.6, y:H-2.6, w:W*0.72, h:3.4, l:0.5, rake:-0.12},
+                {z:f+6.4, y:H-2.6, w:W*0.78, h:3.4, l:L*0.22} ],
+        stack:{z:f+3.4,y:H} };
+    },
+    tropen: function(L,H,W){
+      var f=-L/2, b=L/2, ax=[[f+2.4,1.3],[b-2.9,2.6]];
+      return { col:MAT.green, axles:ax, track:W/2-0.55, tw:1.1, rops:true,
+        body:[[f+0.5,2.2],[f+0.5,4.0],[f+3.6,4.2],[f+4.0,5.4],[b-1.0,5.6],
+              [b,5.2],[b,2.6],[f+4.2,2.4]],
+        stack:{z:f+3.0,y:5.8} };
+    },
+    combine: function(L,H,W){
+      var f=-L/2, b=L/2, ax=[[f+6.2,2.9],[b-6.0,1.9]];
+      return { col:MAT.green, axles:ax, track:W/2-1.3, tw:2.6,
+        body:[[f+0.5,3.2],[f+0.6,6.2],[f+3.0,6.6],[f+3.2,H-1.6],
+              ['Q',f+3.2,H-0.6,f+4.3,H-0.5],[f+9.0,H-0.4],[f+9.4,H],
+              [b-5.0,H],[b-4.6,H-1.4],[b-0.6,H-3.0],[b,H-4.2],[b,4.2],[b-2.0,3.6],[f+4.0,3.2]],
+        glass:[ {z:f+3.4, y:H-3.0, w:W*0.56, h:3.0, l:0.5, rake:-0.10},
+                {z:f+5.0, y:H-3.0, w:W*0.60, h:3.0, l:3.2} ],
+        stack:{z:f+8.0,y:H+0.3} };
+    },
+    truck: function(L,H,W){
+      var f=-L/2, b=L/2, ax=[[f+3.6,1.45],[b-3.4,1.45]];
+      return { col:MAT.red, axles:ax, track:W/2-0.3, tw:0.85,
+        body:[[f+0.3,1.9],[f+0.4,2.9],['Q',f+1.0,3.3,f+2.2,3.4],
+              ['Q',f+4.3,3.6,f+5.4,H-0.3],['Q',f+5.6,H,f+6.6,H],
+              [f+10.2,H],['Q',f+11.0,H,f+11.2,H-1.6],[f+11.4,3.5],
+              [b-0.3,3.6],[b-0.2,2.0]]
+          .concat(floorWithArches(f+0.3, b-0.2, 1.9, ax)),
+        glass:[ {z:f+5.2, y:H-1.25, w:W*0.88, h:1.9, l:0.6, rake:-0.45},
+                {z:f+7.4, y:H-1.3,  w:W*1.0,  h:1.8, l:2.6},
+                {z:f+9.9, y:H-1.3,  w:W*0.88, h:1.8, l:0.5, rake:0.25} ],
+        bed:{z:f+14.0,y:3.6,l:L*0.42,w:W*0.95} };
+    },
+    car: function(L,H,W){
+      var f=-L/2, b=L/2, ax=[[f+3.2,1.15],[b-3.0,1.15]];
+      return { col:MAT.paint, axles:ax, track:W/2-0.25, tw:0.75,
+        body:[[f+0.3,1.5],['Q',f+0.3,2.3,f+1.3,2.5],
+              ['Q',f+3.4,2.7,f+4.6,3.4],['Q',f+6.0,4.3,f+7.6,4.4],
+              ['Q',f+10.0,4.4,f+11.4,3.3],['Q',f+13.2,2.6,b-0.5,2.5],
+              ['Q',b-0.1,2.3,b-0.2,1.6]]
+          .concat(floorWithArches(f+0.3, b-0.2, 1.5, ax)),
+        glass:[ {z:f+5.4, y:3.7, w:W*0.84, h:1.3, l:1.4, rake:-0.6},
+                {z:f+7.8, y:3.9, w:W*0.96, h:1.3, l:2.4},
+                {z:f+10.4,y:3.7, w:W*0.84, h:1.3, l:1.5, rake:0.55} ] };
     }
-    var ax = W/2 - 0.08;
-    [[-ax, -L/2 + 3], [ax, -L/2 + 3], [-ax, L/2 - 4], [ax, L/2 - 4]]
-      .forEach(function(p){ u.add(wheel(p[0], r, p[1], r)); });
+  };
+
+  function build(spec){
+    var L=spec.l, W=spec.w, H=spec.h;
+    var def = (P[spec.key] || P.classa)(L,H,W);
+    var u = new T.Group();
+
+    u.add(sidePanel(def.body, W, def.col, 0.2));
+
+    (def.glass||[]).forEach(function(g){
+      var m = slabBox(g.w, g.h, g.l || 0.5, MAT.glass, 0, g.y, g.z);
+      if (g.rake) m.rotation.x = g.rake;
+      u.add(m);
+    });
+    (def.bands||[]).forEach(function(bd){
+      u.add(slabBox(bd.w, bd.h, bd.l, bd.mat || MAT.paint2, 0, bd.y, bd.z));
+    });
+    (def.tubes||[]).forEach(function(t){
+      [-t.x, t.x].forEach(function(x){
+        var c = new T.Mesh(new T.CylinderGeometry(t.r*Sc, t.r*Sc, t.l*Sc, 14), MAT.paint2);
+        c.rotation.x = Math.PI/2; c.position.set(x*Sc, t.y*Sc, t.z*Sc); u.add(c);
+      });
+    });
+    (def.rails||[]).forEach(function(r){
+      var fr = slabBox(r.w, 0.25, r.l, MAT.trim, 0, r.y, r.z);
+      u.add(fr);
+      [-r.w/2, r.w/2].forEach(function(x){
+        u.add(slabBox(0.18, r.h, r.l, MAT.trim, x, r.y - r.h/2, r.z));
+      });
+    });
+    if (def.bimini) u.add(slabBox(def.bimini.w, 0.22, def.bimini.l, MAT.trim, 0, def.bimini.y, def.bimini.z));
+    if (def.motor)  u.add(slabBox(1.5, 2.4, 1.6, MAT.trim, 0, def.motor.y, def.motor.z));
+    if (def.tongue) {
+      u.add(slabBox(0.55, 0.45, def.tongue.len, MAT.trim, 0, def.tongue.y, def.tongue.z));
+      u.add(slabBox(W*0.96, 0.4, 0.5, MAT.trim, 0, def.tongue.y, def.tongue.z + def.tongue.len/2));
+    }
+    if (def.stack) {
+      var st = new T.Mesh(new T.CylinderGeometry(0.28*Sc, 0.34*Sc, 2.4*Sc, 10), MAT.trim);
+      st.position.set(0, (def.stack.y - 1.0)*Sc, def.stack.z*Sc); u.add(st);
+    }
+    if (def.rops) {
+      [-W/2+0.5, W/2-0.5].forEach(function(x){
+        u.add(slabBox(0.3, H-5.4, 0.3, MAT.trim, x, 5.6 + (H-5.6)/2, -L/2+4.6));
+      });
+      u.add(slabBox(W-0.6, 0.3, 0.3, MAT.trim, 0, H, -L/2+4.6));
+    }
+    if (def.bed) u.add(slabBox(def.bed.w, 0.2, def.bed.l, MAT.trim, 0, def.bed.y, def.bed.z));
+
+    (def.axles||[]).forEach(function(a){
+      u.add(wheelAt(a[0], a[1], def.track, def.tw));
+    });
     return u;
   }
 
   (window.VEH_STATE.items || []).forEach(function(it, i){
-    var spec = (window.SCALE_VEHICLES.filter(function(x){ return x.key === it.key; })[0]) || v;
-    var u = make(spec);
+    var spec = (window.SCALE_VEHICLES.filter(function(x){ return x.key === it.key; })[0])
+             || window._vehSpec();
+    var u = build(spec);
     u.position.set((it.x || 0) * Sc, 0, (it.z || 0) * Sc);
     u.rotation.y = (it.rot || 0) * Math.PI / 180;
     u.userData.vehIndex = i;
