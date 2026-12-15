@@ -14301,6 +14301,7 @@ function renderInteriorWalls() {
         decodeP.then(function(cfg){
           if(!cfg) { console.warn('[QuoteLoad] decode returned null'); triggerBuild(); return; }
           console.log('[QuoteLoad] cfg.Q:', JSON.stringify(cfg.Q));
+            setTimeout(function(){ window.captureChangeBaseline('quote'); }, 1500);
           restoreConfig(cfg);
           if(window._viewModeActive) {
             setTimeout(function(){
@@ -31304,7 +31305,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M311-1215';
+window.SAUCE_BUILD = 'M313-1215';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -33740,6 +33741,7 @@ async function loadSavedDesign(d){
     if (!cfg) throw new Error('Decoded cfg is null/undefined');
     console.log('[Load] cfg keys:', Object.keys(cfg).join(', '));
     console.log('[Load] cfg.Q:', JSON.stringify(cfg.Q));
+    setTimeout(function(){ window.captureChangeBaseline('quote'); }, 1500);
     restoreConfig(cfg);
     // Keep the loaded quote ID so email works immediately against the stored snapshot
     // Resave will generate a new ID — the original is preserved
@@ -57868,6 +57870,173 @@ function _coStyle() {
   document.head.appendChild(st);
 }
 
+
+// ── CHANGE ORDER FROM A LOADED QUOTE ───────────────────────────────────────
+// The config as the quote was opened. Everything the salesman changes after
+// that is, by definition, the change order.
+window.captureChangeBaseline = function(tag) {
+  try {
+    window._coBaseline = {
+      cfg: JSON.parse(JSON.stringify(serializeConfig())),
+      at:  new Date(),
+      id:  window._loadedQuoteId || null,
+      tag: tag || ''
+    };
+  } catch(e) { window._coBaseline = null; }
+};
+
+window._coDiff = function() {
+  var B = window._coBaseline && window._coBaseline.cfg;
+  if (!B) return null;
+  var A;
+  try { A = serializeConfig(); } catch(e) { return null; }
+
+  var bS = B.salesFields || {}, aS = A.salesFields || {};
+  var bQ = B.Q || {}, aQ = A.Q || {};
+  function wl(id){ return (window.wallLabel ? window.wallLabel(id,'end') : id); }
+  function cname(code, fb){
+    try { return (window._colorNameFromCode ? window._colorNameFromCode(code) : null) || code || fb; }
+    catch(e) { return code || fb; }
+  }
+
+  // ---- colour rows -------------------------------------------------------
+  var colors = {};
+  [['ccRoof','roof','roofColorCode'],
+   ['ccWall','wall','wallColorCode'],
+   ['ccTrim','trim','trimColorCode'],
+   ['ccWains','wainscot','wainscotColorCode']].forEach(function(p){
+    var oc = bS[p[2]], nc = aS[p[2]];
+    var on = (B.colors||{})[p[1]], nn = (A.colors||{})[p[1]];
+    var changed = (oc != null && nc != null) ? (oc !== nc) : (on !== nn);
+    if (changed) colors[p[0]] = (on || oc || '-') + '  ->  ' + (nn || nc || '-');
+  });
+  if (bS.soffitColorCode !== aS.soffitColorCode)
+    colors.ccSoffit = cname(bS.soffitColorCode) + '  ->  ' + cname(aS.soffitColorCode);
+  if (bS.postWrapColorCode !== aS.postWrapColorCode) {
+    colors.ccBlankL = 'Post Wrap';
+    colors.ccBlank  = cname(bS.postWrapColorCode) + '  ->  ' + cname(aS.postWrapColorCode);
+  }
+
+  // ---- multiset diff of a list of openings -------------------------------
+  function bag(list, fn){
+    var m = {};
+    (list||[]).forEach(function(x){ var k = fn(x); m[k] = (m[k]||0) + 1; });
+    return m;
+  }
+  function diffBag(b, a){
+    var out = [], seen = {};
+    Object.keys(b).concat(Object.keys(a)).forEach(function(k){
+      if (seen[k]) return; seen[k] = 1;
+      var d = (a[k]||0) - (b[k]||0);
+      if (d > 0)      out.push('Added (' + d + ') ' + k);
+      else if (d < 0) out.push('Removed (' + (-d) + ') ' + k);
+    });
+    return out;
+  }
+
+  var gdKey = function(d){
+    return (d.size || (d.w + 'x' + d.h))
+         + (d.insulated ? ' insulated' : ' non-insulated')
+         + (d.fullView ? ' full view' : '')
+         + ' on the ' + wl(d.wall);
+  };
+  var gdB = bag((B.doors||[]).filter(function(d){ return d.type === 'garage'; }), gdKey);
+  var gdA = bag((A.doors||[]).filter(function(d){ return d.type === 'garage'; }), gdKey);
+  var garage = diffBag(gdB, gdA);
+  if (!!bS.gdWindows !== !!aS.gdWindows)
+    garage.push(aS.gdWindows ? 'Add window inserts' : 'Remove window inserts');
+  if ((bS.gdOpener||'None') !== (aS.gdOpener||'None'))
+    garage.push('Opener: ' + (bS.gdOpener||'None') + '  ->  ' + (aS.gdOpener||'None'));
+
+  var wdKey = function(d){ return (d.type||'walk door')
+                + (d.doorColor ? ' (' + d.doorColor + ')' : '')
+                + ' on the ' + wl(d.wall); };
+  var wnKey = function(w){ return (w.type||'window')
+                + (w.grids ? ' with grids' : ' no grids')
+                + ' on the ' + wl(w.wall); };
+  var winDoors = diffBag(bag(B.walkDoors, wdKey), bag(A.walkDoors, wdKey))
+         .concat(diffBag(bag(B.windows,  wnKey), bag(A.windows,  wnKey)));
+
+  // ---- insulation --------------------------------------------------------
+  function insStr(S){
+    if (!S.insulation || S.insulation === 'None') return 'None';
+    var w = [];
+    if (S.insulRoof)     w.push('roof');
+    if (S.insulWalls)    w.push('walls');
+    if (S.insulShedRoof) w.push('side shed roof');
+    return S.insulation + (w.length ? ' on ' + w.join(', ') : '');
+  }
+  var insul = [];
+  if (insStr(bS) !== insStr(aS)) insul.push(insStr(bS) + '  ->  ' + insStr(aS));
+  if (!!bS.finishedCeiling !== !!aS.finishedCeiling)
+    insul.push(aS.finishedCeiling ? 'Add finished ceiling' : 'Remove finished ceiling');
+
+  // ---- everything else, including structural, goes to Notes --------------
+  var notes = [];
+  if (bQ.w !== aQ.w || bQ.l !== aQ.l || bQ.h !== aQ.h)
+    notes.push('Building size ' + bQ.w + 'x' + bQ.l + 'x' + bQ.h
+             + '  ->  ' + aQ.w + 'x' + aQ.l + 'x' + aQ.h);
+  [['pitch','Roof pitch'],['oh','Overhang (in)'],['truss','Truss'],
+   ['frameType','Frame'],['roofStyle','Roof style']].forEach(function(p){
+    if (bQ[p[0]] !== aQ[p[0]]) notes.push(p[1] + ' ' + bQ[p[0]] + '  ->  ' + aQ[p[0]]);
+  });
+  if ((B.sheds||[]).length !== (A.sheds||[]).length)
+    notes.push('Side sheds ' + (B.sheds||[]).length + '  ->  ' + (A.sheds||[]).length);
+  else (A.sheds||[]).forEach(function(sd, i){
+    var o = (B.sheds||[])[i] || {};
+    if (o.w !== sd.w || o.l !== sd.l)
+      notes.push('Side shed ' + (i+1) + ' ' + o.w + 'x' + o.l + '  ->  ' + sd.w + 'x' + sd.l);
+  });
+  [['mbPostSize','Main posts'],['ssPostSize','Shed posts'],['postsOnTop','Posts on top'],
+   ['postBaseType','Post base'],['trussSpacing','Truss spacing'],['mainConcrete','Main concrete'],
+   ['ssConcrete','Shed concrete'],['gutters','Gutters'],['gutterType','Gutter type'],
+   ['wainscot','Wainscot'],['postWraps','Post wraps'],['widowsPeak',"Widow's peak"],
+   ['scissorTruss','Scissor truss'],['atticTruss','Attic truss'],['standingSeam','Standing seam'],
+   ['roofMetal','Roof metal'],['wallMetal','Wall metal'],['materialKit','Material kit'],
+   ['farmTax','Farm tax']].forEach(function(p){
+    var o = bS[p[0]], n = aS[p[0]];
+    if (String(o == null ? '' : o) === String(n == null ? '' : n)) return;
+    function show(v){ return (v === true) ? 'Yes' : (v === false) ? 'No' : (v === '' || v == null) ? '-' : v; }
+    notes.push(p[1] + ' ' + show(o) + '  ->  ' + show(n));
+  });
+  var bx = B.extras || {}, ax = A.extras || {};
+  if (!!bx.cupolaOn !== !!ax.cupolaOn || bx.cupolaSize !== ax.cupolaSize || bx.cupolaQty !== ax.cupolaQty)
+    notes.push('Cupolas ' + (bx.cupolaOn ? bx.cupolaQty + ' x ' + bx.cupolaSize + '"' : 'none')
+             + '  ->  ' + (ax.cupolaOn ? ax.cupolaQty + ' x ' + ax.cupolaSize + '"' : 'none'));
+  (A.walls||[]).forEach(function(w, i){
+    var o = (B.walls||[])[i] || {};
+    if (o.encl !== w.encl) notes.push(wl(w.id) + ': ' + (o.encl||'-') + '  ->  ' + (w.encl||'-'));
+  });
+
+  return { colors: colors, garage: garage, winDoors: winDoors, insul: insul, notes: notes,
+           any: Object.keys(colors).length + garage.length + winDoors.length
+                + insul.length + notes.length };
+};
+
+window.changeOrderFromQuote = function() {
+  var st = document.getElementById('coStatus');
+  function say(t, c){ if (st) { st.textContent = t; st.style.color = c || '#8f8f8f'; } }
+  if (!window._coBaseline) {
+    say('No quote loaded this session, so there is nothing to compare against.', '#fca5a5');
+    return;
+  }
+  var d = window._coDiff();
+  if (!d) { say('Could not read the current build.', '#fca5a5'); return; }
+
+  _coPrefill();                     // customer details from the loaded quote
+  var set = function(k, v){ var e = document.getElementById('co_' + k); if (e) e.value = v; };
+  Object.keys(d.colors).forEach(function(k){ set(k, d.colors[k]); });
+  set('garage',   d.garage.join('\n'));
+  set('winDoors', d.winDoors.join('\n'));
+  set('insul',    d.insul.join('\n'));
+  set('notes',    d.notes.join('\n'));
+
+  say(d.any
+        ? d.any + ' change' + (d.any === 1 ? '' : 's') + ' found against the quote as loaded.'
+        : 'Nothing has changed since the quote was loaded.',
+      d.any ? '#86efac' : 'var(--gold)');
+};
+
 window.openChangeOrder = function() {
   if (document.getElementById('coWrap')) return;
   _coStyle();
@@ -57905,7 +58074,11 @@ window.openChangeOrder = function() {
   });
 
   html += '</div>'
-    + '<div style="display:flex;gap:8px;margin-top:12px;align-items:center;">'
+    + '<div style="display:flex;gap:8px;margin-top:12px;align-items:center;flex-wrap:wrap;">'
+    +   '<button onclick="changeOrderFromQuote()" style="padding:9px 16px;border-radius:9px;'
+    +     'border:1px solid rgba(var(--gold-rgb),.45);background:rgba(var(--gold-rgb),.12);'
+    +     'color:var(--gold);font-size:12px;font-weight:900;cursor:pointer;'
+    +     'font-family:Outfit,sans-serif;">Fill From Loaded Quote</button>'
     +   '<button onclick="changeOrderPDF()" style="padding:9px 16px;border-radius:9px;'
     +     'border:1px solid rgba(var(--gold-rgb),.45);background:rgba(var(--gold-rgb),.12);'
     +     'color:var(--gold);font-size:12px;font-weight:900;cursor:pointer;'
