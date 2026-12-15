@@ -2799,9 +2799,11 @@ body.customer-mode #stab_specs { display: block !important; }
       </div>
       <div id="vehPanel" style="display:none;position:absolute;left:14px;bottom:58px;z-index:21;gap:8px;align-items:center;flex-wrap:wrap;background:rgba(25,25,32,.94);border:1px solid rgba(var(--gold-rgb),.35);border-radius:9px;padding:8px 10px;font-family:Outfit,sans-serif;">
         <select id="vehSel" onchange="vehPick(this.value)" style="padding:5px 8px;border-radius:7px;border:1px solid rgba(var(--gold-rgb),.3);background:rgba(255,255,255,.06);color:#e2e8f0;font-size:12px;font-family:Outfit,sans-serif;"></select>
-        <label style="font-size:11px;color:#8f8f8f;font-weight:700;">Qty</label>
-        <input id="vehQty" type="number" min="0" max="60" value="0" onchange="vehCount(this.value)" title="0 fills the building"
-               style="width:58px;padding:5px 8px;border-radius:7px;border:1px solid rgba(var(--gold-rgb),.3);background:rgba(255,255,255,.06);color:#e2e8f0;font-size:12px;font-family:Outfit,sans-serif;">
+        <button onclick="vehAdd()"    style="padding:5px 10px;border-radius:7px;border:1px solid rgba(var(--gold-rgb),.45);background:rgba(var(--gold-rgb),.12);color:var(--gold);font-size:12px;font-weight:800;cursor:pointer;font-family:Outfit,sans-serif;">Add</button>
+        <button onclick="vehFill()"   style="padding:5px 10px;border-radius:7px;border:1px solid #5e5e5e;background:rgba(255,255,255,.06);color:#c8c8c8;font-size:12px;font-weight:700;cursor:pointer;font-family:Outfit,sans-serif;">Fill</button>
+        <button onclick="vehRotate()" style="padding:5px 10px;border-radius:7px;border:1px solid #5e5e5e;background:rgba(255,255,255,.06);color:#c8c8c8;font-size:12px;font-weight:700;cursor:pointer;font-family:Outfit,sans-serif;">Rotate</button>
+        <button onclick="vehDelete()" style="padding:5px 10px;border-radius:7px;border:1px solid #5e5e5e;background:rgba(255,255,255,.06);color:#c8c8c8;font-size:12px;font-weight:700;cursor:pointer;font-family:Outfit,sans-serif;">Delete</button>
+        <button onclick="vehClear()"  style="padding:5px 10px;border-radius:7px;border:1px solid #5e5e5e;background:rgba(255,255,255,.06);color:#c8c8c8;font-size:12px;font-weight:700;cursor:pointer;font-family:Outfit,sans-serif;">Clear</button>
         <div id="vehFitTxt" style="font-size:11px;color:var(--gold);font-weight:700;"></div>
       </div>
       <div id="vpUtilityCol" style="position:absolute;top:10px;right:14px;z-index:20;display:flex;flex-direction:column;gap:6px;align-items:stretch;width:110px;">
@@ -11778,6 +11780,9 @@ function serializeConfig() {
       trussRuns:     (window.TRUSS_RUNS && window.TRUSS_RUNS.on)
                        ? JSON.parse(JSON.stringify(window.TRUSS_RUNS)) : null,
       shedOnly:      !!window._shedOnlyMode,
+      vehicles:      (window.VEH_STATE && window.VEH_STATE.items && window.VEH_STATE.items.length)
+                       ? { key: window.VEH_STATE.key,
+                           items: JSON.parse(JSON.stringify(window.VEH_STATE.items)) } : null,
       contractLines: (window._contractOverride != null) ? window._contractOverride : null,
       name:      (document.getElementById('st_name')||{}).value||'',
       phone:     (document.getElementById('st_phone')||{}).value||'',
@@ -12074,6 +12079,23 @@ function restoreConfig(cfg) {
         var _cls = (cfg.salesFields || {}).contractLines;
         window._contractOverride = (_cls != null && String(_cls).trim()) ? _cls : null;
       } catch(e) {}
+      // Scale vehicles are part of the picture the customer was shown.
+      try {
+        var _vz = (cfg.salesFields || {}).vehicles;
+        window.VEH_STATE = window.VEH_STATE || { on:false, key:'classc', gap:3, items:[] };
+        window.VEH_STATE.items = (_vz && _vz.items) ? JSON.parse(JSON.stringify(_vz.items)) : [];
+        if (_vz && _vz.key) window.VEH_STATE.key = _vz.key;
+        window.VEH_STATE.on = !!(_vz && _vz.items && _vz.items.length);
+        var _vb = document.getElementById('vpVehToggle');
+        if (_vb) { _vb.style.color = window.VEH_STATE.on ? 'var(--gold)' : '#888';
+                   _vb.style.borderColor = window.VEH_STATE.on ? 'rgba(var(--gold-rgb),.5)' : 'rgba(255,255,255,.15)'; }
+        var _vp = document.getElementById('vehPanel');
+        if (_vp) _vp.style.display = window.VEH_STATE.on ? 'flex' : 'none';
+        var _vs = document.getElementById('vehSel');
+        if (_vs) _vs.value = window.VEH_STATE.key;
+        setTimeout(function(){ try { window._vehBuild(); window._vehLabel(); } catch(e) {} }, 900);
+      } catch(e) {}
+
       // A side-shed-only quote has to come back as one, or the reload quietly
       // turns it into a whole-building quote.
       try {
@@ -24535,6 +24557,22 @@ function applyVoiceQuote(parsed, overlay) {
         function setC() { cam.position.set(di * Math.sin(th) * Math.cos(ph), di * Math.sin(ph) + 2, di * Math.cos(th) * Math.cos(ph)); cam.lookAt(0, sh * .4, 0); }
         setC();
         window._3d = { get th() { return th; }, set th(v) { th = v; }, get ph() { return ph; }, set ph(v) { ph = v; }, get di() { return di; }, set di(v) { di = v; }, setC, scene, cam, rrx, dimLabels, grps };
+        // Dragging a scale vehicle takes priority over orbiting the camera.
+        rrx.domElement.addEventListener('pointerdown', e => {
+          if (window.VEH_STATE && window.VEH_STATE.on && window._vehPick) {
+            if (window._vehPick(e, rrx, cam, scene)) { e.preventDefault(); return; }
+          }
+        }, true);
+        rrx.domElement.addEventListener('pointermove', e => {
+          if (window._vehDrag && window._vehDrag.active) {
+            e.preventDefault(); e.stopPropagation();
+            window._vehMove(e, rrx, cam);
+          }
+        }, true);
+        rrx.domElement.addEventListener('pointerup', () => {
+          if (window._vehDrag && window._vehDrag.active) window._vehDrop();
+        }, true);
+
         rrx.domElement.addEventListener('pointerdown', e => { e.preventDefault(); dr = true; pm = { x: e.clientX, y: e.clientY }; rrx.domElement.setPointerCapture(e.pointerId); });
         rrx.domElement.addEventListener('pointermove', e => { if (!dr) return; e.preventDefault(); th -= (e.clientX - pm.x) * .005; ph = Math.max(-Math.PI * .15, Math.min(Math.PI * .48, ph + (e.clientY - pm.y) * .005)); pm = { x: e.clientX, y: e.clientY }; });
         rrx.domElement.addEventListener('pointerup', e => { dr = false; try { rrx.domElement.releasePointerCapture(e.pointerId); } catch(ex) {} });
@@ -31395,7 +31433,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M327-1215';
+window.SAUCE_BUILD = 'M332-1215';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -42337,13 +42375,23 @@ window.SauceMaterials.calcHeaders = function(Q, WALLS, allDoors, shedCfgs) {
     var wLen = Q.l;
     var _w   = (WALLS || []).find(function(w){ return w.id === wallId; }) || {};
     var ePS  = parseFloat(_w.postSpacing) || Q.eavePS || Q.postSpacing || 10;
+    // Over 12' a 2x12 cannot make the bay, so the header has to be LVL.
+    var _isLVL = useLVL || ePS > 12.01;
+    if (_isLVL) {
+      // Cut to the bay — no stock rounding, priced per linear foot.
+      var _bays = Math.max(1, Math.round(wLen / ePS));
+      var _len  = Math.round(ePS * 100) / 100;
+      var _k    = 'LVL' + _len;
+      mbGroups[_k] = mbGroups[_k] || { len: _len, qty: 0, isLVL: true };
+      mbGroups[_k].qty += _bays * (window._lvlPly ? window._lvlPly() : 2);
+      return;
+    }
     var pieces = fillWall(wLen, ePS);
     Object.keys(pieces).forEach(function(boardLen) {
       var qty = pieces[boardLen];
-      var key = (useLVL ? 'LVL' : 'SYP212') + boardLen;
-      mbGroups[key] = mbGroups[key] || { len: parseInt(boardLen), qty: 0, isLVL: useLVL };
-      // Plies per header. 2x12 headers stay inside + outside; LVL follows the ply picker.
-      mbGroups[key].qty += qty * (useLVL && window._lvlPly ? window._lvlPly() : 2);
+      var key = 'SYP212' + boardLen;
+      mbGroups[key] = mbGroups[key] || { len: parseInt(boardLen), qty: 0, isLVL: false };
+      mbGroups[key].qty += qty * 2;   // inside + outside
     });
   });
 
@@ -45783,6 +45831,9 @@ window.SauceMaterials.calcGarageDoorWindows = function(allDoors) {
 // Does NOT apply to steel truss. Does not affect garage door header logic.
 
 window.SauceMaterials.calcEaveHeaders = function(Q, WALLS) {
+  // Superseded by calcHeaders, which orders LVL cut to the bay. Keeping the
+  // function so nothing that calls it breaks.
+  if (!window.EAVE_BEAM_SEPARATE) return [];
   if (Q.truss !== 'Wood') return [];
   var eaveWall = (WALLS||[]).find(function(w){ return w.id === 'left'; });
   var ps = eaveWall ? (eaveWall.postSpacing || Q.postSpacing || 10) : (Q.postSpacing || 10);
@@ -58187,7 +58238,9 @@ window.SCALE_VEHICLES = window.SCALE_VEHICLES || [
   { key:'truck',  name:'Pickup Truck',        l:19.5, w:6.7, h:6.5,  cab:'p' },
   { key:'car',    name:'Car',                 l:15.5, w:6,   h:4.8,  cab:'p' }
 ];
-window.VEH_STATE = window.VEH_STATE || { on:false, key:'classc', count:0, gap:3 };
+// Each placed vehicle is its own record so it can be moved and saved.
+// { key, x, z, rot }  — x across the building, z along it, feet from centre.
+window.VEH_STATE = window.VEH_STATE || { on:false, key:'classc', gap:3, items:[] };
 
 window._vehSpec = function(){
   var L = window.SCALE_VEHICLES;
@@ -58202,6 +58255,25 @@ window.vehFit = function(){
   var deep   = Math.floor((Q.l - clear * 2 + g) / (v.l + g));
   return { across: Math.max(0, across), deep: Math.max(0, deep),
            total: Math.max(0, across) * Math.max(0, deep), spec: v };
+};
+
+// A rounded slab — real vehicles have no sharp corners, and a chamfer reads
+// far better than a bare box at this size.
+window._vehSlab = function(w, h, l, mat, r){
+  var T = THREE, Sc = 0.1;
+  r = Math.min(r == null ? 0.6 : r, w/2.2, h/2.2, l/2.2);
+  var sh = new T.Shape();
+  var hw = (w/2 - r), hh = (h/2 - r);
+  sh.moveTo(-hw, -h/2); sh.lineTo(hw, -h/2);
+  sh.quadraticCurveTo(w/2, -h/2, w/2, -hh);
+  sh.lineTo(w/2, hh); sh.quadraticCurveTo(w/2, h/2, hw, h/2);
+  sh.lineTo(-hw, h/2); sh.quadraticCurveTo(-w/2, h/2, -w/2, hh);
+  sh.lineTo(-w/2, -hh); sh.quadraticCurveTo(-w/2, -h/2, -hw, -h/2);
+  var g = new T.ExtrudeGeometry(sh, { depth:(l - r*2), bevelEnabled:true,
+            bevelThickness:r*0.9, bevelSize:r*0.9, bevelSegments:3, curveSegments:6 });
+  g.translate(0, 0, -(l - r*2)/2);
+  g.scale(Sc, Sc, Sc);
+  return new T.Mesh(g, mat);
 };
 
 window._vehBuild = function(){
@@ -58230,21 +58302,37 @@ window._vehBuild = function(){
   }
 
   // One vehicle, nose toward -Z, built around its own origin.
-  function make(){
+  function make(spec){
+    var v = spec;
     var u = new THREE.Group(), L = v.l, W = v.w, H = v.h;
-    var deck = 1.4, r = 1.5;
+    var deck = 2.3, r = 1.55;
+    var slab = window._vehSlab;
     if (v.cab === 'c') {                       // cab chassis with over-cab bunk
-      var cabL = 8, boxL = L - cabL;
-      u.add(box(W*0.94, 4.2, cabL, body,  0, deck + 2.1, -L/2 + cabL/2));
-      u.add(box(W*0.90, 1.6, 3.2,  glass, 0, deck + 3.4, -L/2 + 1.9));
-      u.add(box(W, H - deck - 0.6, boxL,  body, 0, deck + (H-deck-0.6)/2, L/2 - boxL/2));
-      u.add(box(W, 2.6, 4.0, body, 0, H - 1.6, -L/2 + cabL - 1.2));   // over-cab
+      var cabL = 8.5, boxL = L - cabL;
+      var bx = slab(W, H - deck - 0.5, boxL, body, 0.7);
+      bx.position.set(0, (deck + (H-deck-0.5)/2)*Sc, (L/2 - boxL/2)*Sc); u.add(bx);
+      var cb = slab(W*0.93, 4.4, cabL, body, 0.9);
+      cb.position.set(0, (deck + 2.2)*Sc, (-L/2 + cabL/2)*Sc); u.add(cb);
+      var ws = slab(W*0.86, 1.9, 0.5, glass, 0.15);
+      ws.position.set(0, (deck + 3.5)*Sc, (-L/2 + 0.6)*Sc); u.add(ws);
+      var ob = slab(W*0.98, 3.0, 5.0, body, 0.8);
+      ob.position.set(0, (H - 1.7)*Sc, (-L/2 + cabL - 1.6)*Sc); u.add(ob);
+      // a stripe so it does not read as a blank block
+      var st = slab(W*1.004, 1.1, boxL*0.92, glass, 0.3);
+      st.position.set(0, (deck + (H-deck)*0.62)*Sc, (L/2 - boxL/2)*Sc); u.add(st);
     } else if (v.cab === 'a') {                // one slab body
-      u.add(box(W, H - deck, L, body, 0, deck + (H-deck)/2, 0));
-      u.add(box(W*0.96, 2.4, 0.4, glass, 0, H - 2.4, -L/2 + 0.2));
+      var ab = slab(W, H - deck, L, body, 0.9);
+      ab.position.set(0, (deck + (H-deck)/2)*Sc, 0); u.add(ab);
+      var aw = slab(W*0.92, 2.6, 0.5, glass, 0.2);
+      aw.position.set(0, (H - 2.2)*Sc, (-L/2 + 0.35)*Sc); u.add(aw);
+      var as = slab(W*1.004, 1.2, L*0.9, glass, 0.3);
+      as.position.set(0, (deck + (H-deck)*0.60)*Sc, 0); u.add(as);
     } else if (v.cab === 't') {                // trailer with a tongue
-      u.add(box(W, H - deck, L - 4, body, 0, deck + (H-deck)/2, 2));
-      u.add(box(0.8, 0.5, 4.5, body, 0, deck - 0.3, -L/2 + 2.2));
+      var hull = slab(W, H - deck - 0.8, L - 5, body, 0.8);
+      hull.position.set(0, (deck + (H-deck-0.8)/2)*Sc, 2.2*Sc); u.add(hull);
+      u.add(box(0.7, 0.45, 5.0, body, 0, (deck - 0.35), -L/2 + 2.4));
+      var rail = slab(W*0.98, 0.5, (L-5)*0.95, glass, 0.15);
+      rail.position.set(0, (H - 0.9)*Sc, 2.2*Sc); u.add(rail);
     } else if (v.cab === 'f') {                // tractor / combine
       var rR = Math.min(3.2, H * 0.30), fR = rR * 0.58;
       var bodyH = H - rR * 2 - 1.2;
@@ -58257,29 +58345,64 @@ window._vehBuild = function(){
       return u;
     } else {                                   // pickup / car
       var cL = L * 0.42;
-      u.add(box(W, H - deck - 1.2, L, body, 0, deck + (H-deck-1.2)/2, 0));
-      u.add(box(W*0.9, 1.6, cL, glass, 0, H - 1.1, -L*0.05));
+      var pb = slab(W, H - deck - 1.3, L, body, 0.8);
+      pb.position.set(0, (deck + (H-deck-1.3)/2)*Sc, 0); u.add(pb);
+      var pc = slab(W*0.88, 1.8, cL, glass, 0.5);
+      pc.position.set(0, (H - 1.1)*Sc, (-L*0.05)*Sc); u.add(pc);
       r = 1.2; deck = 1.1;
     }
-    var ax = W/2 - 0.35;
-    [[-ax, -v.l/2 + 3], [ax, -v.l/2 + 3], [-ax, v.l/2 - 4], [ax, v.l/2 - 4]]
+    var ax = W/2 - 0.08;
+    [[-ax, -L/2 + 3], [ax, -L/2 + 3], [-ax, L/2 - 4], [ax, L/2 - 4]]
       .forEach(function(p){ u.add(wheel(p[0], r, p[1], r)); });
     return u;
   }
 
-  var across = fit.across, placed = 0;
-  var pitchX = v.w + g, pitchZ = v.l + g;
-  var rows   = Math.ceil(want / across);
-  var x0 = -((across - 1) * pitchX) / 2;
-  var z0 = -((rows   - 1) * pitchZ) / 2;
-  for (var rI = 0; rI < rows && placed < want; rI++) {
-    for (var cI = 0; cI < across && placed < want; cI++) {
-      var u = make();
-      u.position.set((x0 + cI * pitchX) * Sc, 0, (z0 + rI * pitchZ) * Sc);
-      grp.add(u); placed++;
-    }
-  }
+  (window.VEH_STATE.items || []).forEach(function(it, i){
+    var spec = (window.SCALE_VEHICLES.filter(function(x){ return x.key === it.key; })[0]) || v;
+    var u = make(spec);
+    u.position.set((it.x || 0) * Sc, 0, (it.z || 0) * Sc);
+    u.rotation.y = (it.rot || 0) * Math.PI / 180;
+    u.userData.vehIndex = i;
+    grp.add(u);
+  });
   d.scene.add(grp);
+};
+
+// Add one at the first clear spot inside the building.
+window.vehAdd = function(){
+  var Q = window._Q || {}, v = window._vehSpec(), g = window.VEH_STATE.gap || 3;
+  var items = window.VEH_STATE.items;
+  var clear = 1.5;
+  var across = Math.max(1, Math.floor((Q.w - clear*2 + g) / (v.w + g)));
+  var pitchX = v.w + g, pitchZ = v.l + g;
+  var n = items.length;
+  var col = n % across, row = Math.floor(n / across);
+  var x0 = -((across - 1) * pitchX) / 2;
+  var z0 = -(Q.l / 2) + clear + v.l / 2;
+  items.push({ key: window.VEH_STATE.key, x: x0 + col * pitchX,
+               z: Math.min(z0 + row * pitchZ, Q.l/2 - v.l/2 - clear), rot: 0 });
+  window.VEH_STATE.on = true;
+  window._vehBuild(); window._vehLabel();
+};
+window.vehFill = function(){
+  var f = window.vehFit();
+  window.VEH_STATE.items = [];
+  for (var i = 0; i < f.total; i++) window.vehAdd();
+  window._vehBuild(); window._vehLabel();
+};
+window.vehClear = function(){
+  window.VEH_STATE.items = []; window._vehBuild(); window._vehLabel();
+};
+window.vehRotate = function(){
+  var it = window.VEH_STATE.items[window._vehSel];
+  if (!it) { (window.VEH_STATE.items || []).forEach(function(x){ x.rot = ((x.rot||0) + 90) % 360; }); }
+  else it.rot = ((it.rot || 0) + 90) % 360;
+  window._vehBuild();
+};
+window.vehDelete = function(){
+  if (window._vehSel == null) return;
+  window.VEH_STATE.items.splice(window._vehSel, 1);
+  window._vehSel = null; window._vehBuild(); window._vehLabel();
 };
 
 window.vpToggleVehicles = function(){
@@ -58292,17 +58415,56 @@ window.vpToggleVehicles = function(){
   window._vehBuild(); window._vehLabel();
 };
 
+window._vehDrag = { active:false, idx:-1 };
+window._vehSel  = null;
+
+function _vehNdc(e, rrx){
+  var r = rrx.domElement.getBoundingClientRect();
+  return new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1,
+                           -((e.clientY - r.top) / r.height) * 2 + 1);
+}
+window._vehPick = function(e, rrx, cam, scene){
+  var grp = scene.getObjectByName('scaleVehicles'); if (!grp) return false;
+  var ray = new THREE.Raycaster();
+  ray.setFromCamera(_vehNdc(e, rrx), cam);
+  var hits = ray.intersectObjects(grp.children, true);
+  if (!hits.length) { window._vehSel = null; return false; }
+  var o = hits[0].object;
+  while (o && o.parent !== grp) o = o.parent;
+  if (!o) return false;
+  window._vehSel = o.userData.vehIndex;
+  window._vehDrag = { active:true, idx:o.userData.vehIndex, obj:o };
+  try { rrx.domElement.setPointerCapture(e.pointerId); } catch(ex) {}
+  return true;
+};
+window._vehMove = function(e, rrx, cam){
+  var d = window._vehDrag; if (!d.active || !d.obj) return;
+  var ray = new THREE.Raycaster();
+  ray.setFromCamera(_vehNdc(e, rrx), cam);
+  var plane = new THREE.Plane(new THREE.Vector3(0,1,0), 0);
+  var p = new THREE.Vector3();
+  if (!ray.ray.intersectPlane(plane, p)) return;
+  var Sc = 0.1, Q = window._Q || {}, it = window.VEH_STATE.items[d.idx];
+  if (!it) return;
+  var spec = (window.SCALE_VEHICLES.filter(function(x){ return x.key === it.key; })[0]) || {l:20,w:8};
+  var halfW = (it.rot % 180 === 0 ? spec.w : spec.l) / 2;
+  var halfL = (it.rot % 180 === 0 ? spec.l : spec.w) / 2;
+  // keep it on the slab
+  it.x = Math.max(-Q.w/2 + halfW, Math.min(Q.w/2 - halfW, p.x / Sc));
+  it.z = Math.max(-Q.l/2 + halfL, Math.min(Q.l/2 - halfL, p.z / Sc));
+  d.obj.position.set(it.x * Sc, 0, it.z * Sc);
+};
+window._vehDrop = function(){ window._vehDrag = { active:false, idx:-1 }; };
+
 window._vehLabel = function(){
   var el = document.getElementById('vehFitTxt'); if (!el) return;
-  var f = window.vehFit(), Q = window._Q || {};
-  el.textContent = f.total
-    ? f.spec.l + "' x " + f.spec.w + "' x " + f.spec.h + "' \u2014 " + f.total
-      + ' fit (' + f.across + ' across x ' + f.deep + ' deep) in ' + Q.w + 'x' + Q.l
-    : f.spec.l + "' x " + f.spec.w + "' x " + f.spec.h + "' \u2014 will not fit " + Q.w + 'x' + Q.l;
+  var f = window.vehFit(), Q = window._Q || {}, n = (window.VEH_STATE.items||[]).length;
+  el.textContent = f.spec.l + "' x " + f.spec.w + "' x " + f.spec.h + "'  \u2014  "
+    + n + ' placed  |  ' + (f.total ? f.total + ' fit (' + f.across + ' across x '
+      + f.deep + ' deep)' : 'will not fit') + ' in ' + Q.w + 'x' + Q.l;
 };
 
-window.vehPick = function(k){ window.VEH_STATE.key = k; window._vehBuild(); window._vehLabel(); };
-window.vehCount = function(n){ window.VEH_STATE.count = parseInt(n,10) || 0; window._vehBuild(); window._vehLabel(); };
+window.vehPick = function(k){ window.VEH_STATE.key = k; window._vehLabel(); };
 
 // The build clears the scene, so put them back when they go missing.
 setInterval(function(){
