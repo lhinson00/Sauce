@@ -11755,6 +11755,7 @@ function serializeConfig() {
     salesFields: {
       trussRuns:     (window.TRUSS_RUNS && window.TRUSS_RUNS.on)
                        ? JSON.parse(JSON.stringify(window.TRUSS_RUNS)) : null,
+      shedOnly:      !!window._shedOnlyMode,
       contractLines: (window._contractOverride != null) ? window._contractOverride : null,
       name:      (document.getElementById('st_name')||{}).value||'',
       phone:     (document.getElementById('st_phone')||{}).value||'',
@@ -12048,6 +12049,15 @@ function restoreConfig(cfg) {
       try {
         var _cls = (cfg.salesFields || {}).contractLines;
         window._contractOverride = (_cls != null && String(_cls).trim()) ? _cls : null;
+      } catch(e) {}
+      // A side-shed-only quote has to come back as one, or the reload quietly
+      // turns it into a whole-building quote.
+      try {
+        var _so = !!(cfg.salesFields || {}).shedOnly;
+        var _soBox = document.getElementById('st_shedOnlyMode');
+        if (_soBox) _soBox.checked = _so;
+        if (typeof setShedOnlyMode === 'function') setShedOnlyMode(_so);
+        else window._shedOnlyMode = _so;
       } catch(e) {}
       try {
         var _tr = (cfg.salesFields || {}).trussRuns;
@@ -28610,6 +28620,37 @@ async function buildMaterialListPDF(quiet) {
     // The package total, and only the total. Which variant is quoted follows
     // the route the rest of the tool prices by; materialOnly is the material
     // package with MFT and adders already in it.
+    // The same figures the price strip shows for the quoted option, so the
+    // sheet ends with what the customer actually owes rather than the
+    // material subtotal on its own.
+    function _pkgBreak() {
+        var map = { WoodOH:'_lastPriceOH', WoodNoOH:'_lastPriceNoOH',
+                    EnclosedSteel:'_lastPriceSteel', StudFramed:'_lastPriceStud',
+                    metalBB:'_lastPriceBB', cypress:'_lastPriceCypress' };
+        var r = null;
+        try { var t = (detectCalcRoute() || {}).type; if (t && map[t]) r = window[map[t]]; } catch(e) {}
+        if (!(r && r.materialOnly)) {
+            ['_lastPriceOH','_lastPriceNoOH','_lastPriceSteel',
+             '_lastPriceStud','_lastPriceCypress','_lastPriceBB'].forEach(function(k) {
+                if (!(r && r.materialOnly) && window[k] && window[k].materialOnly) r = window[k];
+            });
+        }
+        if (!r) return null;
+        function n(v){ var f = parseFloat(String(v == null ? 0 : v).replace(/[^0-9.\-]/g,''));
+                       return isFinite(f) ? f : 0; }
+        var rows = [];
+        if (n(r.materialOnly)) rows.push(['Material Package',             n(r.materialOnly)]);
+        if (n(r.labor))        rows.push(['Installation Labor',           n(r.labor)]);
+        if (n(r.concrete))     rows.push(['Concrete',                     n(r.concrete)]);
+        if (n(r.esd))          rows.push(['Engineered Stamped Drawings',  n(r.esd)]);
+        if (n(r.shipping))     rows.push(['Delivery',                     n(r.shipping)]);
+        if (n(r.tax))          rows.push(['Sales Tax',                    n(r.tax)]);
+        if (n(r.gcFee))        rows.push(['Contractor Fee',               n(r.gcFee)]);
+        var tot = n(r.total) || rows.reduce(function(a,x){ return a + x[1]; }, 0);
+        if (!rows.length || tot <= 0) return null;
+        return { rows: rows, total: tot };
+    }
+
     function _pkgTotal() {
         var map = { WoodOH:'_lastPriceOH', WoodNoOH:'_lastPriceNoOH',
                     EnclosedSteel:'_lastPriceSteel', StudFramed:'_lastPriceStud',
@@ -28761,17 +28802,28 @@ async function buildMaterialListPDF(quiet) {
         y += 8;
     });
 
-    // One number at the end. Nothing is priced line by line.
-    var pkg = _pkgTotal();
-    if (pkg) {
-        room(54);
+    // The money at the end: the parts that make it up, then the total.
+    // Still nothing priced line by line.
+    var _pk = _pkgBreak();
+    if (_pk) {
+        room(60 + _pk.rows.length * 16);
         y += 6;
+        _pk.rows.forEach(function(rw, i) {
+            setFill(i % 2 === 0 ? col.lightGray : col.midGray);
+            doc.rect(MG, y - 6, QX - MG, 16, 'F');
+            doc.setFont('helvetica','normal'); doc.setFontSize(9); setTxt(col.muted);
+            doc.text(rw[0], MG + 14, y + 5);
+            doc.setFont('helvetica','bold'); setTxt(col.navy);
+            doc.text('$' + Math.round(rw[1]).toLocaleString('en-US'), QX - 10, y + 5, { align:'right' });
+            y += 16;
+        });
+        y += 10;
         setFill(col.navy); doc.rect(MG, y - 6, QX - MG, 34, 'F');
         setFill(col.gold); doc.rect(MG, y - 6, 4, 34, 'F');
         doc.setFont('helvetica','bold'); doc.setFontSize(9.5); setTxt(col.white);
-        doc.text('MATERIAL PACKAGE TOTAL', MG + 14, y + 15);
+        doc.text('TOTAL', MG + 14, y + 15);
         doc.setFontSize(13);
-        doc.text(pkg, QX - 10, y + 16, { align:'right' });
+        doc.text('$' + Math.round(_pk.total).toLocaleString('en-US'), QX - 10, y + 16, { align:'right' });
         y += 44;
     }
 
@@ -31316,7 +31368,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M316-1215';
+window.SAUCE_BUILD = 'M317-1215';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
