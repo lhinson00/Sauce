@@ -2794,7 +2794,15 @@ body.customer-mode #stab_specs { display: block !important; }
         <button id="vpWallToggle"     onclick="vpToggleWalls()"    style="border:1px solid rgba(var(--gold-rgb),.5);color:var(--gold);">Walls</button>
         <button id="vpRoofToggle"     onclick="vpToggleRoof()"     style="border:1px solid rgba(var(--gold-rgb),.5);color:var(--gold);">Roof</button>
         <button id="vpPostToggle"     onclick="vpTogglePosts()"    style="border:1px solid rgba(var(--gold-rgb),.5);color:var(--gold);">Posts</button>
+        <button id="vpVehToggle" onclick="vpToggleVehicles()" title="Drop a vehicle in at real size to show scale" style="border:1px solid rgba(255,255,255,.15);color:#888;">Vehicles</button>
         <button id="vpInteriorToggle" onclick="vpToggleInterior()" style="border:1px solid rgba(var(--gold-rgb),.5);color:var(--gold);">Interior</button>
+      </div>
+      <div id="vehPanel" style="display:none;position:absolute;left:14px;bottom:58px;z-index:21;gap:8px;align-items:center;flex-wrap:wrap;background:rgba(25,25,32,.94);border:1px solid rgba(var(--gold-rgb),.35);border-radius:9px;padding:8px 10px;font-family:Outfit,sans-serif;">
+        <select id="vehSel" onchange="vehPick(this.value)" style="padding:5px 8px;border-radius:7px;border:1px solid rgba(var(--gold-rgb),.3);background:rgba(255,255,255,.06);color:#e2e8f0;font-size:12px;font-family:Outfit,sans-serif;"></select>
+        <label style="font-size:11px;color:#8f8f8f;font-weight:700;">Qty</label>
+        <input id="vehQty" type="number" min="0" max="60" value="0" onchange="vehCount(this.value)" title="0 fills the building"
+               style="width:58px;padding:5px 8px;border-radius:7px;border:1px solid rgba(var(--gold-rgb),.3);background:rgba(255,255,255,.06);color:#e2e8f0;font-size:12px;font-family:Outfit,sans-serif;">
+        <div id="vehFitTxt" style="font-size:11px;color:var(--gold);font-weight:700;"></div>
       </div>
       <div id="vpUtilityCol" style="position:absolute;top:10px;right:14px;z-index:20;display:flex;flex-direction:column;gap:6px;align-items:stretch;width:110px;">
         <button id="vpDimToggle"   onclick="vpToggleDims()"                                    style="padding:6px 10px;background:rgba(40,40,55,.92);border:1px solid rgba(var(--gold-rgb),.5);border-radius:8px;color:var(--gold);font-size:11px;font-weight:700;font-family:'Outfit',sans-serif;cursor:pointer;text-align:center;">Hide Dims</button>
@@ -31387,7 +31395,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M325-1215';
+window.SAUCE_BUILD = 'M327-1215';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -58160,6 +58168,149 @@ window.changeOrderFromQuote = function() {
       d.any ? '#86efac' : 'var(--gold)');
 };
 
+
+// ── SCALE REFERENCE VEHICLES ───────────────────────────────────────────────
+// Something in the model at a known size, so a customer can see whether their
+// rig actually fits. Dimensions are real exterior figures; edit this list to
+// change them or add your own.
+window.SCALE_VEHICLES = window.SCALE_VEHICLES || [
+  { key:'classc', name:'Class C Motorhome',   l:28,   w:8.5, h:11,   cab:'c' },
+  { key:'classa', name:'Class A Motorhome',   l:36,   w:8.5, h:12.5, cab:'a' },
+  { key:'classb', name:'Class B Camper Van',  l:20,   w:7.5, h:9.5,  cab:'a' },
+  { key:'tt',     name:"Travel Trailer 26'",  l:26,   w:8,   h:10.5, cab:'t' },
+  { key:'fw',     name:"Fifth Wheel 34'",     l:34,   w:8.5, h:12.5, cab:'t' },
+  { key:'pontoon',name:"Pontoon on Trailer 24'", l:26, w:8.5, h:10,   cab:'t' },
+  { key:'bass',   name:"Bass Boat on Trailer",  l:23,  w:8,   h:7,    cab:'t' },
+  { key:'trcab',  name:'Tractor with Cab',      l:18,  w:8.5, h:10.5, cab:'f' },
+  { key:'tropen', name:'Tractor, Open Station', l:13,  w:7,   h:8.5,  cab:'f' },
+  { key:'combine',name:'Combine (no header)',   l:30,  w:12,  h:13,   cab:'f' },
+  { key:'truck',  name:'Pickup Truck',        l:19.5, w:6.7, h:6.5,  cab:'p' },
+  { key:'car',    name:'Car',                 l:15.5, w:6,   h:4.8,  cab:'p' }
+];
+window.VEH_STATE = window.VEH_STATE || { on:false, key:'classc', count:0, gap:3 };
+
+window._vehSpec = function(){
+  var L = window.SCALE_VEHICLES;
+  return L.filter(function(v){ return v.key === window.VEH_STATE.key; })[0] || L[0];
+};
+
+// How many fit, nose to tail and side by side, inside the building.
+window.vehFit = function(){
+  var Q = window._Q || {}, v = window._vehSpec(), g = window.VEH_STATE.gap || 3;
+  var clear = 1.5;                               // off the posts each side
+  var across = Math.floor((Q.w - clear * 2 + g) / (v.w + g));
+  var deep   = Math.floor((Q.l - clear * 2 + g) / (v.l + g));
+  return { across: Math.max(0, across), deep: Math.max(0, deep),
+           total: Math.max(0, across) * Math.max(0, deep), spec: v };
+};
+
+window._vehBuild = function(){
+  var d = window._3d; if (!d || !d.scene || typeof THREE === 'undefined') return;
+  var old = d.scene.getObjectByName('scaleVehicles');
+  if (old) { d.scene.remove(old); }
+  if (!window.VEH_STATE.on) return;
+
+  var Q = window._Q || {}, Sc = 0.1, v = window._vehSpec(), g = window.VEH_STATE.gap || 3;
+  var fit = window.vehFit();
+  var want = window.VEH_STATE.count > 0 ? window.VEH_STATE.count : fit.total;
+  if (!want || !fit.across) return;
+
+  var grp = new THREE.Group(); grp.name = 'scaleVehicles';
+  var body  = new THREE.MeshLambertMaterial({ color:0xc9ccd2 });
+  var glass = new THREE.MeshLambertMaterial({ color:0x3b4654 });
+  var tyre  = new THREE.MeshLambertMaterial({ color:0x1b1b1b });
+
+  function box(w,h,l,mat,x,y,z){
+    var m = new THREE.Mesh(new THREE.BoxGeometry(w*Sc, h*Sc, l*Sc), mat);
+    m.position.set(x*Sc, y*Sc, z*Sc); return m;
+  }
+  function wheel(x,y,z,r){
+    var m = new THREE.Mesh(new THREE.CylinderGeometry(r*Sc, r*Sc, 0.85*Sc, 14), tyre);
+    m.rotation.z = Math.PI/2; m.position.set(x*Sc, y*Sc, z*Sc); return m;
+  }
+
+  // One vehicle, nose toward -Z, built around its own origin.
+  function make(){
+    var u = new THREE.Group(), L = v.l, W = v.w, H = v.h;
+    var deck = 1.4, r = 1.5;
+    if (v.cab === 'c') {                       // cab chassis with over-cab bunk
+      var cabL = 8, boxL = L - cabL;
+      u.add(box(W*0.94, 4.2, cabL, body,  0, deck + 2.1, -L/2 + cabL/2));
+      u.add(box(W*0.90, 1.6, 3.2,  glass, 0, deck + 3.4, -L/2 + 1.9));
+      u.add(box(W, H - deck - 0.6, boxL,  body, 0, deck + (H-deck-0.6)/2, L/2 - boxL/2));
+      u.add(box(W, 2.6, 4.0, body, 0, H - 1.6, -L/2 + cabL - 1.2));   // over-cab
+    } else if (v.cab === 'a') {                // one slab body
+      u.add(box(W, H - deck, L, body, 0, deck + (H-deck)/2, 0));
+      u.add(box(W*0.96, 2.4, 0.4, glass, 0, H - 2.4, -L/2 + 0.2));
+    } else if (v.cab === 't') {                // trailer with a tongue
+      u.add(box(W, H - deck, L - 4, body, 0, deck + (H-deck)/2, 2));
+      u.add(box(0.8, 0.5, 4.5, body, 0, deck - 0.3, -L/2 + 2.2));
+    } else if (v.cab === 'f') {                // tractor / combine
+      var rR = Math.min(3.2, H * 0.30), fR = rR * 0.58;
+      var bodyH = H - rR * 2 - 1.2;
+      u.add(box(W * 0.62, bodyH, L * 0.78, body, 0, rR + bodyH / 2, L * 0.04));
+      u.add(box(W * 0.72, rR * 1.7, L * 0.34, body,  0, H - rR * 0.95, L * 0.10));
+      u.add(box(W * 0.68, rR * 1.1, L * 0.30, glass, 0, H - rR * 1.05, L * 0.10));
+      var rx = W / 2 - 0.5;
+      u.add(wheel(-rx, rR, L * 0.26, rR)); u.add(wheel(rx, rR, L * 0.26, rR));
+      u.add(wheel(-rx + 0.6, fR, -L * 0.33, fR)); u.add(wheel(rx - 0.6, fR, -L * 0.33, fR));
+      return u;
+    } else {                                   // pickup / car
+      var cL = L * 0.42;
+      u.add(box(W, H - deck - 1.2, L, body, 0, deck + (H-deck-1.2)/2, 0));
+      u.add(box(W*0.9, 1.6, cL, glass, 0, H - 1.1, -L*0.05));
+      r = 1.2; deck = 1.1;
+    }
+    var ax = W/2 - 0.35;
+    [[-ax, -v.l/2 + 3], [ax, -v.l/2 + 3], [-ax, v.l/2 - 4], [ax, v.l/2 - 4]]
+      .forEach(function(p){ u.add(wheel(p[0], r, p[1], r)); });
+    return u;
+  }
+
+  var across = fit.across, placed = 0;
+  var pitchX = v.w + g, pitchZ = v.l + g;
+  var rows   = Math.ceil(want / across);
+  var x0 = -((across - 1) * pitchX) / 2;
+  var z0 = -((rows   - 1) * pitchZ) / 2;
+  for (var rI = 0; rI < rows && placed < want; rI++) {
+    for (var cI = 0; cI < across && placed < want; cI++) {
+      var u = make();
+      u.position.set((x0 + cI * pitchX) * Sc, 0, (z0 + rI * pitchZ) * Sc);
+      grp.add(u); placed++;
+    }
+  }
+  d.scene.add(grp);
+};
+
+window.vpToggleVehicles = function(){
+  window.VEH_STATE.on = !window.VEH_STATE.on;
+  var b = document.getElementById('vpVehToggle');
+  if (b) { b.style.color = window.VEH_STATE.on ? 'var(--gold)' : '#888';
+           b.style.borderColor = window.VEH_STATE.on ? 'rgba(var(--gold-rgb),.5)' : 'rgba(255,255,255,.15)'; }
+  var p = document.getElementById('vehPanel');
+  if (p) p.style.display = window.VEH_STATE.on ? 'flex' : 'none';
+  window._vehBuild(); window._vehLabel();
+};
+
+window._vehLabel = function(){
+  var el = document.getElementById('vehFitTxt'); if (!el) return;
+  var f = window.vehFit(), Q = window._Q || {};
+  el.textContent = f.total
+    ? f.spec.l + "' x " + f.spec.w + "' x " + f.spec.h + "' \u2014 " + f.total
+      + ' fit (' + f.across + ' across x ' + f.deep + ' deep) in ' + Q.w + 'x' + Q.l
+    : f.spec.l + "' x " + f.spec.w + "' x " + f.spec.h + "' \u2014 will not fit " + Q.w + 'x' + Q.l;
+};
+
+window.vehPick = function(k){ window.VEH_STATE.key = k; window._vehBuild(); window._vehLabel(); };
+window.vehCount = function(n){ window.VEH_STATE.count = parseInt(n,10) || 0; window._vehBuild(); window._vehLabel(); };
+
+// The build clears the scene, so put them back when they go missing.
+setInterval(function(){
+  if (!window.VEH_STATE.on) return;
+  var d = window._3d;
+  if (d && d.scene && !d.scene.getObjectByName('scaleVehicles')) window._vehBuild();
+}, 900);
+
 window.openChangeOrder = function() {
   if (document.getElementById('coWrap')) return;
   _coStyle();
@@ -58314,6 +58465,17 @@ window.changeOrderEmail = function() {
   if (st) { st.innerHTML = 'PDF saved and a draft opened &mdash; attach the PDF to it.';
             st.style.color = 'var(--gold)'; }
 };
+
+(function _vehFill(){
+  function go(){
+    var sel = document.getElementById('vehSel'); if (!sel) return;
+    sel.innerHTML = window.SCALE_VEHICLES.map(function(v){
+      return '<option value="' + v.key + '">' + v.name + '</option>'; }).join('');
+    sel.value = window.VEH_STATE.key;
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go);
+  else go();
+})();
 
 window.openPricePaste = function() {
     if (document.getElementById('pricePasteWrap')) return;
