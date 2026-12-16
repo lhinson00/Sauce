@@ -9794,6 +9794,34 @@ window._trimMarkers = function(grps, Sc){
     panel(wn.wall, parseFloat(wn.offset)||0, 3, sill, sill+3, 'window', { sWin:i });
   });
 
+  // ── Garage door headers: two plies over each opening, door width + 2' ───
+  doors.forEach(function(d, di){
+    if (!d || d.type !== 'garage') return;
+    var pos = _openingPos(d);
+    if (!pos) return;
+    var ext = 1;                       // the header runs 1' past each jamb
+    var a = pos.a.slice(), bb = pos.b.slice();
+    if (a[0] === bb[0]) { a[2] -= ext; bb[2] += ext; } else { a[0] -= ext; bb[0] += ext; }
+    var len = Math.max(d.w || 0, 0) + 2 * ext;
+    for (var ply = 0; ply < 2; ply++){
+      var o2 = ply ? 0.25 : -0.25;
+      var a2 = a.slice(), b2 = bb.slice();
+      if (a[0] === bb[0]) { a2[0] += o2; b2[0] += o2; } else { a2[2] += o2; b2[2] += o2; }
+      run(a2, b2, len, 'gdHeader', { sDoor:di, sPly:ply });
+    }
+  });
+
+  // ── Fly rafters: the gable rake framing on each end ─────────────────────
+  [-1, 1].forEach(function(zs){
+    [-1, 1].forEach(function(xs){
+      for (var ply = 0; ply < 2; ply++){
+        var dz = ply ? 0.3 : -0.3;
+        run([xs*hs, h, zs*(l/2) + dz], [0, h+rise, zs*(l/2) + dz], 20, 'flyRafter',
+            { sEnd:(zs<0?'front':'back'), sSide:(xs<0?'left':'right'), sPly:ply });
+      }
+    });
+  });
+
   // ── J-channel: both sides of every opening, plus the runs the list buys ──
   var jc = 0;
   (window._windows || []).forEach(function(wn, wi){
@@ -10725,10 +10753,13 @@ window.SauceParts = window.SauceParts || (function(){
   var _TRIM_WHERE = {
     ridgeCap:'the ridge',      eaveTrim:'the eaves',
     rakeTrim:'the gable rakes', odt:'the overhead door',
-    jChannel:'the openings and skirt lines'
+    jChannel:'the openings and skirt lines',
+    gdHeader:'over the garage door', flyRafter:'the gable rakes'
   };
   function _trimKind(desc){
-    return /ridge\s*cap/i.test(desc)            ? 'ridgeCap'
+    return /garage\s*door\s*header/i.test(desc) ? 'gdHeader'
+         : /fly\s*rafter/i.test(desc)           ? 'flyRafter'
+         : /ridge\s*cap/i.test(desc)            ? 'ridgeCap'
          : /eave\s*trim/i.test(desc)            ? 'eaveTrim'
          : /rake\s*trim/i.test(desc)            ? 'rakeTrim'
          : /overhead\s*door\s*trim/i.test(desc) ? 'odt'
@@ -10763,6 +10794,7 @@ window.SauceParts = window.SauceParts || (function(){
     if (!kind) return null;
     var m = String(item.sku || '').match(/(\d+)\s*$/);
     var stick = m ? parseFloat(m[1]) : null;
+    if (kind === 'gdHeader' || kind === 'flyRafter') stick = null;
     var hit = 0;
     window._trimMarkGrp.children.forEach(function(mm){
       var u = mm.userData || {};
@@ -10772,7 +10804,9 @@ window.SauceParts = window.SauceParts || (function(){
     });
     if (!hit) return null;
     var where = _TRIM_WHERE[kind] || 'the building';
-    return { key:'trimPiece', groups:['trimMarks'], label:'trim sticks',
+    var lbl = (kind === 'gdHeader') ? 'header boards'
+            : (kind === 'flyRafter') ? 'fly rafters' : 'trim sticks';
+    return { key:'trimPiece', groups:['trimMarks'], label:lbl,
              stickFt:stick, tkind:kind, where:where, billedQty:item.quantity,
              area:{ label:where, test:function(){ return true; } } };
   }
@@ -11141,6 +11175,30 @@ window.SauceParts = window.SauceParts || (function(){
   // 10' pieces for the 10' line — the whole run — and the 20' line lit it too.
   // girtRuns is what the material list bills off, so laying the boards out in
   // the order it returns them makes each SKU light only its own stick.
+  // Headers follow the same bay rule as the list: at 10' spacing a 20' board
+  // spans two bays and a 10' picks up the odd one. The even split was drawing
+  // three 10' boards across a 30' eave and calling them the 10' line.
+  function headerPlan(runFt, m){
+    try {
+      var SM = window.SauceMaterials;
+      if (!SM || typeof SM.headerFill !== 'function') return null;
+      var Qq = window._Q || {};
+      var ev = (window._WALLS || []).filter(function(x){ return x.id === 'left'; })[0];
+      var ps = ev ? (ev.postSpacing || Qq.postSpacing || 10) : (Qq.postSpacing || 10);
+      var pieces = SM.headerFill(runFt, ps);
+      if (!pieces) return null;
+      var lens = Object.keys(pieces).map(parseFloat).sort(function(a, b){ return b - a; });
+      var out = [], at = 0;
+      lens.forEach(function(L){
+        for (var i = 0; i < pieces[L]; i++) {
+          out.push({ at:at, len:Math.min(L, Math.max(0, runFt - at)), nom:L, end:false });
+          at += L;
+        }
+      });
+      return out.length ? out : null;
+    } catch(e) { return null; }
+  }
+
   function girtPlan(runFt, m){
     try {
       var SM = window.SauceMaterials;
@@ -11505,7 +11563,8 @@ window.SauceParts = window.SauceParts || (function(){
         // A girt run is planned board by board -- 20, 20, 10 on a 50' wall, the
         // short one last against the post. Sharing the run out evenly instead
         // put the 10' in the middle of the wall, where no joint lands.
-        var _planned2 = (entry.key === 'girt' || entry.key === 'dividerGirt');
+        var _planned2 = (entry.key === 'girt' || entry.key === 'dividerGirt'
+                      || entry.key === 'header');
         var _runs = (useBuy || _planned2) ? {} : runGroups();
         var _done = {};
         Object.keys(_runs).forEach(function(k){
@@ -11543,7 +11602,7 @@ window.SauceParts = window.SauceParts || (function(){
             return;
           }
           var _planned = (entry.key === 'purlin' || entry.key === 'girt'
-                       || entry.key === 'dividerGirt');
+                       || entry.key === 'dividerGirt' || entry.key === 'header');
           if (Math.abs(len - L) <= tol && !_planned) { out.push({ m:m, b:null }); return; }
           // A girt run is cut from whatever stock reaches across it, which can be
           // longer than the run: a 15' divider is one 16' stick. Gating on
@@ -11552,6 +11611,7 @@ window.SauceParts = window.SauceParts || (function(){
           if (entry.key === 'dividerGirt' || len > L - 0.01) {
             var b = boards(m, Lsc,
                            entry.key === 'purlin' ? purlinPlan
+                         : entry.key === 'header' ? headerPlan
                          : (entry.key === 'girt' || entry.key === 'dividerGirt') ? girtPlan : null,
                            entry.key === 'purlin' ? _wantOH : null,
                            entry.key === 'purlin' ? _runsHint : null,
@@ -11695,8 +11755,15 @@ window.SauceParts = window.SauceParts || (function(){
     _active = entry.key;
     var lenTxt = Object.keys(lens).sort(function(x,y){ return lens[y]-lens[x]; })
                   .slice(0,3).map(function(k){ return lens[k] + ' @ ' + k + "'"; }).join(', ');
+    // The length actually drawn. A 10' wood purlin has no SKU of its own -- it is
+    // two cut from a 20' stick -- so the line says 20' while the piece on the
+    // roof is 10'. Report both rather than the SKU alone.
+    var _cutFt = null, _cutN = 0;
+    Object.keys(lens).forEach(function(k){
+      if (lens[k] > _cutN) { _cutN = lens[k]; _cutFt = parseFloat(k); }
+    });
     return { ok:true, count:shown, label:entry.label, key:entry.key,
-             where:entry.where, lens:lenTxt, boardFt:L || null,
+             where:entry.where, lens:lenTxt, boardFt:L || null, cutFt:_cutFt,
              members:lit, billed:(want || entry.billedQty || null), boards:segMode };
   }
 
@@ -32237,7 +32304,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M361-1216';
+window.SAUCE_BUILD = 'M364-1216';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -43127,6 +43194,7 @@ window.SauceMaterials.calcHeaders = function(Q, WALLS, allDoors, shedCfgs) {
   //   11'  spacing → 12' per bay        (pair = 22' > 20', so no spanning)
   //   10'  spacing → 20' spans 2 bays   (pair = 20'), leftover bay → 10'
   //    8'  spacing → 16' spans 2 bays   (pair = 16'), leftover bay → 10'
+  window.SauceMaterials.headerFill = function(wallLen, ps){ return fillWall(wallLen, ps); };
   function fillWall(wallLen, ps) {
     var pieces = {};
     var numBays = Math.round(wallLen / ps);
@@ -70497,8 +70565,17 @@ window.openMaterialsModal = function(initialTab) {
                 // The line names a board length, so say how many of that board are
                 // on the model against how many the line buys. They differ by the
                 // overage and by corner and jack pieces, and seeing both is the point.
-                msg = r.count + ' × ' + r.boardFt + "' " + r.label + ' on ' + r.where;
-                if (r.billed) msg += '  —  list buys ' + r.billed;
+                var _half = (r.cutFt && r.boardFt
+                             && Math.abs(r.cutFt - r.boardFt) > 0.5
+                             && Math.abs(r.cutFt * 2 - r.boardFt) < 0.6);
+                if (_half) {
+                  msg = r.count + ' × ' + r.cutFt + "' " + r.label + ' on ' + r.where
+                      + '  —  two cut from each ' + r.boardFt + "' stick";
+                  if (r.billed) msg += ', list buys ' + r.billed;
+                } else {
+                  msg = r.count + ' × ' + r.boardFt + "' " + r.label + ' on ' + r.where;
+                  if (r.billed) msg += '  —  list buys ' + r.billed;
+                }
               } else if (r.key === 'walkDoorPost') {
                 // The doors are lit to show where the posts go, so the readout
                 // counts doors and names the posts. The measured lengths here
