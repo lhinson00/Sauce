@@ -9599,6 +9599,242 @@ window._spMark = function(grp, from, part, unit){
 };
 
 
+
+
+// A gable extension continues the main roof, so the truss on the attach line is
+// the main building's own gable truss -- the list says as much, and does not
+// bill it twice. The model draws one for the extension in the same place, so
+// that copy is marked shared and left out of the extension's count.
+window._markSharedExtTruss = function(grps, Sc){
+  if (!grps || !grps.trusses || typeof THREE === 'undefined') return;
+  var Q = window._Q || {}, sheds = window._shedConfigs || [];
+  if (!Q.l) return;
+  // Only the extension's own copy counts as shared -- a side shed truss that
+  // happens to sit on the same plane is a real, separate truss.
+  var planes = [];
+  sheds.forEach(function(sc, i){
+    if (!sc || sc.type !== 'gable') return;
+    if (sc.wall === 'back')  planes.push({ idx:i, z: Q.l / 2 });
+    if (sc.wall === 'front') planes.push({ idx:i, z:-Q.l / 2 });
+  });
+  if (!planes.length) return;
+  var sc1 = Sc || window._spSc || 0.1;
+  grps.trusses.traverse(function(o){
+    if (!o.isMesh) return;
+    var u = o.userData || {};
+    if (u.sIdx == null) return;
+    if (!/truss/i.test(u.sPart || '')) return;
+    var b = new THREE.Box3().setFromObject(o), c = new THREE.Vector3();
+    b.getCenter(c);
+    var zf = c.z / sc1;
+    for (var i = 0; i < planes.length; i++){
+      if (planes[i].idx !== u.sIdx) continue;
+      if (Math.abs(zf - planes[i].z) < 0.6) { u.sShared = true; return; }
+    }
+  });
+};
+
+// ── TRIM PIECES ─────────────────────────────────────────────────────────────
+// Trim was drawn as a few long strips -- one 40' j-channel against the 42 sticks
+// the list buys, a 50' ridge cap on a 62' ridge. This lays the actual sticks
+// along the actual runs so each trim line lights its own pieces. Invisible until
+// a line is clicked, so nothing on screen changes.
+window._trimMarkers = function(grps, Sc){
+  if (!grps || typeof THREE === 'undefined') return;
+  var scn = (window._3d && window._3d.scene) || null;
+  if (!scn) return;
+  var G = window._trimMarkGrp;
+  if (G && G.parent) G.parent.remove(G);
+  G = window._trimMarkGrp = new THREE.Group();
+  G.name = 'trimMarks';
+  scn.add(G);
+  grps.trimMarks = G;
+
+  var Q = window._Q || {}, WALLS = window._WALLS || [], sheds = window._shedConfigs || [];
+  if (!Q.w || !Q.l) return;
+  var w = Q.w, l = Q.l, h = Q.h, pitch = parseFloat(Q.pitch) || 4;
+  var hs = w/2, rise = hs * pitch / 12;
+  var mat = new THREE.MeshBasicMaterial({ color:0xffffff, side:THREE.DoubleSide,
+              transparent:true, opacity:0.9, depthTest:false });
+  var T = 0.35;   // drawn thickness of a trim stick, feet
+
+  // Lay sticks of lenFt end to end from A to B. The last one is kept whole --
+  // trim is bought in sticks and cut, so the count is what the list pays for.
+  function run(a, b, lenFt, kind, extra){
+    var dx = b[0]-a[0], dy = b[1]-a[1], dz = b[2]-a[2];
+    var L = Math.sqrt(dx*dx + dy*dy + dz*dz);
+    if (!(L > 0.01) || !(lenFt > 0)) return 0;
+    var n = Math.ceil(L / lenFt - 0.001);
+    for (var i = 0; i < n; i++){
+      var t0 = (i*lenFt) / L, t1 = Math.min((i+1)*lenFt, L) / L;
+      var p0 = [a[0]+dx*t0, a[1]+dy*t0, a[2]+dz*t0];
+      var p1 = [a[0]+dx*t1, a[1]+dy*t1, a[2]+dz*t1];
+      // a flat ribbon, widened on whichever axis the run is not using
+      var ux = Math.abs(dx)/L, uz = Math.abs(dz)/L;
+      var ox = (uz >= ux) ? T : 0, oz = (uz >= ux) ? 0 : T;
+      var g = new THREE.BufferGeometry();
+      var v = new Float32Array([
+        p0[0]*Sc,p0[1]*Sc,p0[2]*Sc,  p1[0]*Sc,p1[1]*Sc,p1[2]*Sc,
+        (p1[0]+ox)*Sc,p1[1]*Sc,(p1[2]+oz)*Sc,
+        p0[0]*Sc,p0[1]*Sc,p0[2]*Sc,
+        (p1[0]+ox)*Sc,p1[1]*Sc,(p1[2]+oz)*Sc,
+        (p0[0]+ox)*Sc,p0[1]*Sc,(p0[2]+oz)*Sc ]);
+      g.setAttribute('position', new THREE.BufferAttribute(v,3));
+      var m = new THREE.Mesh(g, mat);
+      m.visible = false;
+      var ud = { sPart:'trimPiece', sTrimKind:kind, sStickFt:lenFt };
+      if (extra) for (var k in extra) ud[k] = extra[k];
+      m.userData = ud;
+      G.add(m);
+    }
+    return n;
+  }
+  window._trimRun = run;
+
+  function wallOf(id){ return (WALLS||[]).filter(function(x){ return x.id===id; })[0] || {}; }
+  function extDepth(){
+    for (var i=0;i<sheds.length;i++){
+      var x = sheds[i];
+      if (x && x.type==='gable' && (x.wall==='front'||x.wall==='back')) return x.w||0;
+    }
+    return 0;
+  }
+  var extD = extDepth();
+  var extBack = sheds.some(function(x){ return x && x.type==='gable' && x.wall==='back'; });
+  var zLo = -l/2 - (extBack ? 0 : extD), zHi = l/2 + (extBack ? extD : 0);
+
+  // ── Ridge cap: the whole ridge, extension included ──────────────────────
+  run([0, h+rise, zLo], [0, h+rise, zHi], 10, 'ridgeCap');
+
+  // ── Eave trim: both main eaves, the extension eaves, the shed skirt line ─
+  ['left','right'].forEach(function(id){
+    var x = (id==='left' ? -hs : hs);
+    run([x, h, -l/2], [x, h, l/2], 10, 'eaveTrim', { sWallId:id });
+    if (extD) run([x, h, l/2*(extBack?1:-1)],
+                  [x, h, (l/2+extD)*(extBack?1:-1)], 10, 'eaveTrim', { sWallId:id, sExt:1 });
+  });
+  sheds.forEach(function(sc, idx){
+    if (!sc || (sc.wall!=='left' && sc.wall!=='right')) return;
+    if (sc.encl!=='roofonly' && sc.encl!=='open') return;
+    if (sc.noSkirt) return;
+    var sg = (sc.wall==='left') ? -1 : 1;
+    var yO = h - sc.w * (parseFloat(sc.ltPitch)||2) / 12;
+    run([sg*(hs+sc.w), yO, -l/2], [sg*(hs+sc.w), yO, -l/2+sc.l], 10, 'eaveTrim', { sIdx:idx });
+  });
+
+  // ── Rake trim: the main gable rakes, and a lean-to's open end rakes ──────
+  [-1,1].forEach(function(zs){
+    [-1,1].forEach(function(xs){
+      run([xs*hs, h, zs*l/2], [0, h+rise, zs*l/2], 12, 'rakeTrim', { sMain:1 });
+    });
+  });
+  sheds.forEach(function(sc, idx){
+    if (!sc || (sc.wall!=='left' && sc.wall!=='right')) return;
+    if (sc.encl!=='roofonly' && sc.encl!=='open') return;
+    var sg = (sc.wall==='left') ? -1 : 1;
+    var yO = h - sc.w * (parseFloat(sc.ltPitch)||2) / 12;
+    [(-l/2), (-l/2 + sc.l)].forEach(function(ze){
+      run([sg*(hs+sc.w), yO, ze], [sg*hs, h, ze], 14, 'rakeTrim', { sIdx:idx });
+    });
+  });
+
+  // ── Overhead door trim: a header and two jambs per garage door ───────────
+  var doors = (window._allDoors || window._doors || []);
+  doors.forEach(function(d, di){
+    if (!d || d.type !== 'garage') return;
+    var pos = _openingPos(d);
+    if (!pos) return;
+    run(pos.a, pos.b, Math.max(d.w||10, 10), 'odt', { sDoor:di, sPiece:'head' });
+    run(pos.a, [pos.a[0], 0, pos.a[2]], Math.max(d.h||10, 10), 'odt', { sDoor:di, sPiece:'jambL' });
+    run(pos.b, [pos.b[0], 0, pos.b[2]], Math.max(d.h||10, 10), 'odt', { sDoor:di, sPiece:'jambR' });
+  });
+
+  // Where an opening sits on its wall, as two points across the top.
+  function _openingPos(d){
+    var id = d.wall, off = parseFloat(d.offset)||0, dw = d.w||0, dh = d.h||0;
+    if (id === 'left' || id === 'right'){
+      var x = (id==='left' ? -hs : hs);
+      return { a:[x, dh, -l/2+off], b:[x, dh, -l/2+off+dw] };
+    }
+    var z = (id==='front' ? -l/2 : l/2);
+    return { a:[-hs+off, dh, z], b:[-hs+off+dw, dh, z] };
+  }
+  window._openingPos = _openingPos;
+
+  // ── Openings: a piece per walk door and per window ──────────────────────
+  // Only the garage door was ever drawn as its own object, so the Walk Door and
+  // Window lines had nothing of their own to point at -- the walk door line was
+  // lighting the garage door.
+  function panel(id, off, pw, y0, y1, kind, extra){
+    var a, b;
+    if (id === 'left' || id === 'right'){
+      var x = (id==='left' ? -hs : hs);
+      a = [x, y0, -l/2+off]; b = [x, y1, -l/2+off+pw];
+    } else {
+      var z = (id==='front' ? -l/2 : l/2);
+      a = [-hs+off, y0, z]; b = [-hs+off+pw, y1, z];
+    }
+    var g = new THREE.BufferGeometry();
+    var v = new Float32Array([
+      a[0]*Sc,a[1]*Sc,a[2]*Sc,  b[0]*Sc,a[1]*Sc,b[2]*Sc,  b[0]*Sc,b[1]*Sc,b[2]*Sc,
+      a[0]*Sc,a[1]*Sc,a[2]*Sc,  b[0]*Sc,b[1]*Sc,b[2]*Sc,  a[0]*Sc,b[1]*Sc,a[2]*Sc ]);
+    g.setAttribute('position', new THREE.BufferAttribute(v,3));
+    var m = new THREE.Mesh(g, mat);
+    m.visible = false;
+    var ud = { sPart:'openingPiece', sOpenKind:kind };
+    if (extra) for (var k in extra) ud[k] = extra[k];
+    m.userData = ud;
+    G.add(m);
+  }
+  (window._walkDoors || []).forEach(function(wd, i){
+    panel(wd.wall, parseFloat(wd.offset)||0, 3, 0, 7, 'walkDoor', { sWd:i });
+  });
+  (window._windows || []).forEach(function(wn, i){
+    var sill = parseFloat(wn.sillH) || 4;
+    panel(wn.wall, parseFloat(wn.offset)||0, 3, sill, sill+3, 'window', { sWin:i });
+  });
+
+  // ── J-channel: both sides of every opening, plus the runs the list buys ──
+  var jc = 0;
+  (window._windows || []).forEach(function(wn, wi){
+    var p = _openingPos({ wall:wn.wall, offset:wn.offset, w:3, h:(wn.sillH||4)+3 });
+    if (!p) return;
+    jc += run(p.a, [p.a[0], (wn.sillH||4), p.a[2]], 10, 'jChannel', { sWin:wi });
+    jc += run(p.b, [p.b[0], (wn.sillH||4), p.b[2]], 10, 'jChannel', { sWin:wi });
+  });
+  (window._walkDoors || []).forEach(function(wd, wi){
+    var p = _openingPos({ wall:wd.wall, offset:wd.offset, w:3, h:7 });
+    if (!p) return;
+    jc += run(p.a, [p.a[0], 0, p.a[2]], 10, 'jChannel', { sWd:wi });
+    jc += run(p.b, [p.b[0], 0, p.b[2]], 10, 'jChannel', { sWd:wi });
+  });
+  doors.forEach(function(d, di){
+    if (!d || d.type !== 'garage') return;
+    var p = _openingPos(d);
+    if (!p) return;
+    jc += run(p.a, p.b, 10, 'jChannel', { sDoor:di });
+    jc += run(p.a, [p.a[0], 0, p.a[2]], 10, 'jChannel', { sDoor:di });
+    jc += run(p.b, [p.b[0], 0, p.b[2]], 10, 'jChannel', { sDoor:di });
+  });
+  // under the bottom edge of a gable extension's upper gable metal
+  sheds.forEach(function(sc){
+    if (!sc || sc.type !== 'gable') return;
+    if (sc.wall !== 'front' && sc.wall !== 'back') return;
+    var zf = (sc.wall==='back') ? (l/2 + sc.w) : -(l/2 + sc.w);
+    run([-hs, h, zf], [hs, h, zf], 10, 'jChannel', { sExt:1 });
+  });
+  // a lean-to: under the skirt and the ledger, plus across the width
+  sheds.forEach(function(sc, idx){
+    if (!sc || (sc.wall!=='left' && sc.wall!=='right')) return;
+    if (sc.encl!=='roofonly' && sc.encl!=='open') return;
+    var sg = (sc.wall==='left') ? -1 : 1;
+    var yO = h - sc.w * (parseFloat(sc.ltPitch)||2) / 12;
+    run([sg*(hs+sc.w), yO, -l/2], [sg*(hs+sc.w), yO, -l/2+sc.l], 10, 'jChannel', { sIdx:idx, sLine:'skirt' });
+    run([sg*hs, h, -l/2], [sg*hs, h, -l/2+sc.l], 10, 'jChannel', { sIdx:idx, sLine:'ledger' });
+    run([sg*(hs+sc.w), yO, -l/2], [sg*hs, h, -l/2], 10, 'jChannel', { sIdx:idx, sLine:'width' });
+  });
+};
+
 // ── METAL PANEL PIECES ──────────────────────────────────────────────────────
 // The walls are drawn as one surface with decorative ribs, so there was no such
 // thing as "a panel" to point at: every metal line lit the whole wall. This lays
@@ -10350,7 +10586,8 @@ window.SauceParts = window.SauceParts || (function(){
       groups:['doors'], role:'walkDoor', label:'walk doors' },
     { key:'door',    re:/garage\s*door|barn\s*door|walk\s*door|drum\s*door|overhead\s*door/i,
       groups:['doors'], label:'doors' },
-    { key:'footingPad', re:/footing\s*pad|\bpad(s)?\b/i, groups:['posts','mainPosts'], label:'footing pads' },
+    { key:'footingPad', re:/footing\s*pad|\bpad(s)?\b/i, groups:['posts','mainPosts'],
+      anyArea:true, label:'footing pads' },
     { key:'post',   re:/\bpost(s)?\b|column/i,       groups:['posts','mainPosts'], label:'posts' }
   ];
 
@@ -10485,20 +10722,78 @@ window.SauceParts = window.SauceParts || (function(){
              area:{ label:where, test:function(){ return true; } } };
   }
 
+  var _TRIM_WHERE = {
+    ridgeCap:'the ridge',      eaveTrim:'the eaves',
+    rakeTrim:'the gable rakes', odt:'the overhead door',
+    jChannel:'the openings and skirt lines'
+  };
+  function _trimKind(desc){
+    return /ridge\s*cap/i.test(desc)            ? 'ridgeCap'
+         : /eave\s*trim/i.test(desc)            ? 'eaveTrim'
+         : /rake\s*trim/i.test(desc)            ? 'rakeTrim'
+         : /overhead\s*door\s*trim/i.test(desc) ? 'odt'
+         : /j-?channel/i.test(desc)             ? 'jChannel'
+         : null;
+  }
+  // Trim is bought in sticks. Match the line's stick length off its SKU -- the
+  // trailing number -- so a 12' rake and a 14' rake light their own pieces.
+  var _OPEN_WHERE = { walkDoor:'the walk doors', window:'the windows' };
+  function _openingPieces(item, desc){
+    if (!window._trimMarkGrp) return null;
+    var kind = /walk\s*door|keyed\s*knob/i.test(desc) ? 'walkDoor'
+             : /^window(\s|$)|window\s*framing/i.test(desc) ? 'window'
+             : null;
+    if (!kind) return null;
+    var hit = 0;
+    window._trimMarkGrp.children.forEach(function(mm){
+      var u = mm.userData || {};
+      if (u.sOpenKind === kind) hit++;
+    });
+    if (!hit) return null;
+    var where = _OPEN_WHERE[kind];
+    return { key:'openingPiece', groups:['trimMarks'],
+             label:(kind === 'walkDoor' ? 'walk doors' : 'windows'),
+             okind:kind, where:where, billedQty:item.quantity,
+             area:{ label:where, test:function(){ return true; } } };
+  }
+
+  function _trimPieces(item, desc){
+    if (!window._trimMarkGrp) return null;
+    var kind = _trimKind(desc);
+    if (!kind) return null;
+    var m = String(item.sku || '').match(/(\d+)\s*$/);
+    var stick = m ? parseFloat(m[1]) : null;
+    var hit = 0;
+    window._trimMarkGrp.children.forEach(function(mm){
+      var u = mm.userData || {};
+      if (u.sTrimKind !== kind) return;
+      if (stick && Math.abs((u.sStickFt || 0) - stick) > 0.02) return;
+      hit++;
+    });
+    if (!hit) return null;
+    var where = _TRIM_WHERE[kind] || 'the building';
+    return { key:'trimPiece', groups:['trimMarks'], label:'trim sticks',
+             stickFt:stick, tkind:kind, where:where, billedQty:item.quantity,
+             area:{ label:where, test:function(){ return true; } } };
+  }
+
   function resolve(item){
     if (!item) return null;
     var text = [item.description||'', item.sku||'', item.detail||''].join(' ');
     if (HARDWARE.test(text)) return { key:'_hardware', groups:[], label:'hardware' };
+    // Drawn pieces answer first. A line that names its own panel, stick or
+    // opening is pinned by that piece -- no map entry, no area test, and no
+    // "not mapped yet", which was hiding windows that the model does draw.
+    var _d0 = (item.description || '');
+    var _mp = _metalPieces(item, _d0);   if (_mp) return _mp;
+    var _tp = _trimPieces(item, _d0);    if (_tp) return _tp;
+    var _op = _openingPieces(item, _d0); if (_op) return _op;
     // "Garage Door Headers" is a header. The door skip is there to keep door and
     // window hardware out, not to hide the lumber over the opening.
     if (!/header|jack|jamb|garage\s*door|barn\s*door|walk\s*door|drum\s*door|overhead\s*door/i.test(text)
         && NOT_YET.test(text)) return null;
     var desc = (item.description || '');
 
-    // A metal line names the exact panel it buys. If that panel is drawn, those
-    // pieces are the answer -- no map entry, no area test, no 3' banding.
-    var _mp = _metalPieces(item, desc);
-    if (_mp) return _mp;
 
     for (var i=0;i<MAP.length;i++) {
       if (MAP[i].reDesc ? MAP[i].reDesc.test(desc) : MAP[i].re.test(text)) {
@@ -10526,7 +10821,9 @@ window.SauceParts = window.SauceParts || (function(){
     var out = [];
     var wanted = (entry.groups||[]).slice();
     // Members that live in a mixed group carry their own stamp instead.
-    if (entry.key && entry.key !== 'metalPanel' && wanted.indexOf('shed') < 0) wanted.push('shed');
+    if (entry.key && entry.key !== 'metalPanel' && entry.key !== 'trimPiece'
+        && entry.key !== 'openingPiece'
+        && wanted.indexOf('shed') < 0) wanted.push('shed');
     var MIXED = { shed:1, framing:1, walls:1, wallPanels:1, roof:1, posts:1, mainPosts:1, trusses:1 };
     wanted.forEach(function(name){
       var grp = g[name]; if (!grp) return;
@@ -10534,12 +10831,25 @@ window.SauceParts = window.SauceParts || (function(){
       grp.traverse(function(o){
         if (!o.isMesh || !o.material) return;
         if (o.userData && o.userData.notAPart) return;
+        // Already counted on the main building's own line.
+        if (o.userData && o.userData.sShared) return;
         if (_claimed && _claimed.indexOf(o) >= 0) return;
         if (entry.key === 'metalPanel') {
           var _u = o.userData || {};
           if (_u.sPart !== 'metalPanel') return;
           if (entry.mkind && _u.sMetalKind !== entry.mkind) return;
           if (entry.panelFt && Math.abs((_u.sPanelFt || 0) - entry.panelFt) > 0.02) return;
+        }
+        if (entry.key === 'trimPiece') {
+          var _t = o.userData || {};
+          if (_t.sPart !== 'trimPiece') return;
+          if (entry.tkind && _t.sTrimKind !== entry.tkind) return;
+          if (entry.stickFt && Math.abs((_t.sStickFt || 0) - entry.stickFt) > 0.02) return;
+        }
+        if (entry.key === 'openingPiece') {
+          var _o2 = o.userData || {};
+          if (_o2.sPart !== 'openingPiece') return;
+          if (entry.okind && _o2.sOpenKind !== entry.okind) return;
         }
         if (entry.role) {
           if (!(o.userData && o.userData.sRole === entry.role)) return;
@@ -10554,13 +10864,17 @@ window.SauceParts = window.SauceParts || (function(){
         var idx = (o.userData && o.userData.sIdx != null) ? o.userData.sIdx : null;
         // A metal piece is already pinned by its kind and its cut length, so the
         // area test adds nothing and wrongly threw out shed and extension panels.
-        if (entry.key !== 'metalPanel' &&
+        if (entry.key !== 'metalPanel' && entry.key !== 'trimPiece' &&
+            entry.key !== 'openingPiece' &&
             entry.area && !entry.area.test(idx == null ? null : cfgs[idx], idx)) return;
         var info = measure(o);
         // Brackets, pads and caps share the post group. Nothing under a foot long is
         // a stick of lumber, so it is not counted or lit.
-        if (entry.key !== 'truss' && info.lenFt != null && info.lenFt < 1) return;
-        if (entry.key !== 'metalPanel') {
+        if (entry.key !== 'truss' && entry.key !== 'trimPiece' &&
+            entry.key !== 'openingPiece' &&
+            info.lenFt != null && info.lenFt < 1) return;
+        if (entry.key !== 'metalPanel' && entry.key !== 'trimPiece'
+            && entry.key !== 'openingPiece') {
           if (entry.area && entry.area.walls && !onWall(info, entry.area.walls)) return;
           if (entry.area && entry.area.notWalls && onWall(info, entry.area.notWalls)) return;
         }
@@ -10854,7 +11168,7 @@ window.SauceParts = window.SauceParts || (function(){
     } catch(e) { return null; }
   }
 
-  function boards(m, Lsc, planFn, wantEnd, runsHint){
+  function boards(m, Lsc, planFn, wantEnd, runsHint, useStock){
     var g = m.geometry;
     var p = g && g.parameters;
     if (p && typeof p.width === 'number') {
@@ -10877,7 +11191,12 @@ window.SauceParts = window.SauceParts || (function(){
             var k = String(q.nom != null ? q.nom : q.len);
             (_grp[k] = _grp[k] || []).push(q);
           });
+          // There is no SYP2410, so a 10' wood purlin is bought as a 20' stick and
+          // cut -- which means a 10' group can belong to a 20' line. That is a
+          // purlin rule only: girts do stock a 10', so applying it there let the
+          // 20' line claim the 10' board as well.
           var _stockOf = function(L){
+            if (!useStock) return L;
             try {
               var s = window.SauceMaterials.syp24(L, 1).sku;
               var n = parseFloat(String(s).replace(/^SYP24/, ''));
@@ -11102,7 +11421,12 @@ window.SauceParts = window.SauceParts || (function(){
     // walk doors is showing WHERE the posts go, so the board-length match is
     // skipped — PT4610 reads as a 10' board and nothing on a door is 10' long,
     // which reported "no 10' board is drawn" and lit nothing.
-    var L = entry.panel ? entry.panel
+    // A piece-based line is already matched piece for piece, so the SKU's board
+    // length must not gate it: Window Framing is an SYP2620 line but what it
+    // points at is the six windows, not a 20' board.
+    var _PIECE = { metalPanel:1, trimPiece:1, openingPiece:1 };
+    var L = _PIECE[entry.key] ? null
+          : entry.panel ? entry.panel
           : (_NO_BOARD_MATCH[entry.key] ? null : skuLen(item && item.sku, entry.key));
     var sc1 = window._spSc || 0.1;
     var want = (item && parseFloat(item.quantity)) || 0;
@@ -11178,7 +11502,11 @@ window.SauceParts = window.SauceParts || (function(){
       }
       function build(useBuy){
         var out = [];
-        var _runs = useBuy ? {} : runGroups();
+        // A girt run is planned board by board -- 20, 20, 10 on a 50' wall, the
+        // short one last against the post. Sharing the run out evenly instead
+        // put the 10' in the middle of the wall, where no joint lands.
+        var _planned2 = (entry.key === 'girt' || entry.key === 'dividerGirt');
+        var _runs = (useBuy || _planned2) ? {} : runGroups();
         var _done = {};
         Object.keys(_runs).forEach(function(k){
           var grp = _runs[k];
@@ -11214,7 +11542,8 @@ window.SauceParts = window.SauceParts || (function(){
             else out.push({ m:m, b:null });
             return;
           }
-          var _planned = (entry.key === 'purlin' || entry.key === 'dividerGirt');
+          var _planned = (entry.key === 'purlin' || entry.key === 'girt'
+                       || entry.key === 'dividerGirt');
           if (Math.abs(len - L) <= tol && !_planned) { out.push({ m:m, b:null }); return; }
           // A girt run is cut from whatever stock reaches across it, which can be
           // longer than the run: a 15' divider is one 16' stick. Gating on
@@ -11225,7 +11554,8 @@ window.SauceParts = window.SauceParts || (function(){
                            entry.key === 'purlin' ? purlinPlan
                          : (entry.key === 'girt' || entry.key === 'dividerGirt') ? girtPlan : null,
                            entry.key === 'purlin' ? _wantOH : null,
-                           entry.key === 'purlin' ? _runsHint : null);
+                           entry.key === 'purlin' ? _runsHint : null,
+                           entry.key === 'purlin');
             if (b) out.push({ m:m, b:b });
           }
         });
@@ -11367,7 +11697,7 @@ window.SauceParts = window.SauceParts || (function(){
                   .slice(0,3).map(function(k){ return lens[k] + ' @ ' + k + "'"; }).join(', ');
     return { ok:true, count:shown, label:entry.label, key:entry.key,
              where:entry.where, lens:lenTxt, boardFt:L || null,
-             members:lit, billed:want || null, boards:segMode };
+             members:lit, billed:(want || entry.billedQty || null), boards:segMode };
   }
 
   return { highlight: highlight, clear: clear, resolve: resolve, skuLen: skuLen,
@@ -26620,6 +26950,8 @@ function applyVoiceQuote(parsed, overlay) {
         try { window._postBuyTag(grps, Sc); } catch(e) {}
         try { window._postFootings(grps, Sc); } catch(e) {}
         try { window._metalPanelMarkers(grps, Sc); } catch(e) {}
+        try { window._trimMarkers(grps, Sc); } catch(e) {}
+        try { window._markSharedExtTruss(grps, Sc); } catch(e) {}
         try { window._postSideCollect(grps); window._postSideSync(); } catch(e) {}
         if (typeof _wallsVisible    !== 'undefined') { grps.wallPanels.visible = _wallsVisible; grps.walls.visible = _wallsVisible; grps.doors.visible = _wallsVisible; }
         if (typeof _roofVisible     !== 'undefined') {
@@ -31905,7 +32237,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M354-1216';
+window.SAUCE_BUILD = 'M361-1216';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -70173,6 +70505,13 @@ window.openMaterialsModal = function(initialTab) {
                 // are door heights, which mean nothing on this line.
                 msg = r.count + ' ' + r.label + ' on ' + r.where
                     + (r.billed ? '  —  ' + r.billed + ' posts, field located' : '');
+              } else if (r.key === 'trimPiece') {
+                // The list buys a spare stick per run, which has nowhere to be.
+                msg = r.count + ' ' + r.label + ' on ' + r.where;
+                if (r.billed && r.billed > r.count) {
+                  msg += '  —  list buys ' + r.billed
+                       + ' (' + (r.billed - r.count) + ' spare)';
+                }
               } else {
                 msg = r.count + ' ' + r.label + ' on ' + r.where
                     + (r.lens ? '  —  ' + r.lens : '');
