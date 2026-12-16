@@ -8939,6 +8939,33 @@ window._trimMarkers = function(grps, Sc){
     var zf = (sc.wall==='back') ? (l/2 + sc.w) : -(l/2 + sc.w);
     run([-hs, h, zf], [hs, h, zf], 10, 'jChannel', { sExt:1 });
   });
+  // the bottom edge of the gable metal on an open main gable end
+  function _jcBL(ps){
+    var STOCK=[10,12,14,16,18,20]; ps=parseFloat(ps)||10;
+    for (var i=0;i<STOCK.length;i++){ if (STOCK[i] >= ps-0.01) return STOCK[i]; }
+    return 20;
+  }
+  ['front','back'].forEach(function(id){
+    var wc = wallOf(id);
+    if (wc.encl !== 'open') return;
+    var zf = (id==='front') ? -l/2 : l/2;
+    jc += run([-hs, h, zf], [hs, h, zf], _jcBL(wc.postSpacing||Q.postSpacing),
+              'jChannel', { sWallId:id, sLine:'openGable' });
+  });
+  // the bottom edge of the wall metal on a partial wall
+  ['left','right','front','back'].forEach(function(id){
+    var wc = wallOf(id);
+    if (wc.encl !== 'partial') return;
+    var yB = h - (wc.partialH || Math.min(4, h));
+    var bl = _jcBL(wc.postSpacing||Q.postSpacing);
+    if (id==='left' || id==='right'){
+      var x = (id==='left' ? -hs : hs);
+      jc += run([x, yB, -l/2], [x, yB, l/2], bl, 'jChannel', { sWallId:id, sLine:'partial' });
+    } else {
+      var z = (id==='front' ? -l/2 : l/2);
+      jc += run([-hs, yB, z], [hs, yB, z], bl, 'jChannel', { sWallId:id, sLine:'partial' });
+    }
+  });
   // a lean-to: under the skirt and the ledger, plus across the width
   sheds.forEach(function(sc, idx){
     if (!sc || (sc.wall!=='left' && sc.wall!=='right')) return;
@@ -9841,7 +9868,7 @@ window.SauceParts = window.SauceParts || (function(){
   var _TRIM_WHERE = {
     ridgeCap:'the ridge',      eaveTrim:'the eaves',
     rakeTrim:'the gable rakes', odt:'the overhead door',
-    jChannel:'the openings and skirt lines',
+    jChannel:'the openings, skirt lines and bottom edges of metal',
     gdHeader:'over the garage door', flyRafter:'the gable rakes'
   };
   function _trimKind(desc){
@@ -18776,6 +18803,15 @@ function applyVoiceQuote(parsed, overlay) {
         const trimW = 0.06;
         const mTrimPanel = new THREE.MeshBasicMaterial({ color: pc(trimColorName), side: THREE.DoubleSide });
         const _wOpen = (id) => { const wc = wallCfgs.find(w => w.id === id); return wc && wc.encl === 'open'; };
+        // Corner trim only runs as far as the wall metal does. On a partial wall the
+        // metal drops from the eave by partialH, so the trim stops there -- it does
+        // not carry on down the bare post to grade.
+        const _wBotY = (id, topY) => {
+            const wc = wallCfgs.find(w => w.id === id);
+            if (!wc || wc.encl !== 'partial') return 0;
+            const ph = (wc.partialH || Math.min(4, Q.h)) * Sc;
+            return Math.max(0, topY - ph);
+        };
         if (!isSingleSlope) {
         [[-1,-1],[-1,1],[1,-1],[1,1]].forEach(([sx,sz]) => {
             const cx = sx * sw / 2, cz = sz * sl / 2;
@@ -18791,11 +18827,13 @@ function applyVoiceQuote(parsed, overlay) {
             window._spUnit = 'ct' + sx + sz;   // both faces of a corner are one bent piece
             const cornerKey = Math.round(cx*1000) + ',' + Math.round(cz*1000);
             const shedCovers = _shedCoveredCorners.has(cornerKey) || _shedFlushCorners.has(cornerKey);
+            const _gBot = _wBotY(gableId, _cSh);
+            const _eBot = _wBotY(eaveId,  _cSh);
             if (!_wOpen(gableId) && !shedCovers) {
-                grps.wallPanels.add(mkQ([cx, 0, cz + sz*co, cx - sx*trimW, 0, cz + sz*co, cx - sx*trimW, _cSh, cz + sz*co, cx, _cSh, cz + sz*co], mTrimPanel));
+                grps.wallPanels.add(mkQ([cx, _gBot, cz + sz*co, cx - sx*trimW, _gBot, cz + sz*co, cx - sx*trimW, _cSh, cz + sz*co, cx, _cSh, cz + sz*co], mTrimPanel));
             }
             if (!_wOpen(eaveId) && !shedCovers) {
-                grps.wallPanels.add(mkQ([cx + sx*co, 0, cz, cx + sx*co, 0, cz - sz*trimW, cx + sx*co, _cSh, cz - sz*trimW, cx + sx*co, _cSh, cz], mTrimPanel));
+                grps.wallPanels.add(mkQ([cx + sx*co, _eBot, cz, cx + sx*co, _eBot, cz - sz*trimW, cx + sx*co, _cSh, cz - sz*trimW, cx + sx*co, _cSh, cz], mTrimPanel));
             }
         });
         } // end !isSingleSlope corner trim
@@ -31421,7 +31459,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M373-1216';
+window.SAUCE_BUILD = 'M374-1216';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -47590,6 +47628,7 @@ window.SauceMaterials.calcOverheadDoorTrim = function(Q, allDoors, sf) {
 //   Side shed length ÷ ps  (under skirt + ledger)
 //   Open lean-to width ÷ ps  (under upper gable metal)
 //   Open main gable end width ÷ ps + 1 extra per open end
+//   Partial wall run ÷ ps + 1 extra  (bottom edge of the dropped wall metal)
 
 window.SauceMaterials.calcJChannel = function(Q, WALLS, shedCfgs, allDoors, windows, walkDoors) {
   var groups = {}; // boardLen → qty
@@ -47691,6 +47730,19 @@ window.SauceMaterials.calcJChannel = function(Q, WALLS, shedCfgs, allDoors, wind
       var jcBL = eaveTrimBoardLen(ps);
       add(ps, Math.ceil(Q.w / jcBL) + 1);
     }
+  });
+
+  // Partial walls: the metal drops from the eave by partialH and its bottom edge
+  // is a raw cut, so it gets J-channel the full run of the wall.
+  // Run = building length on an eave wall, building width on a gable wall.
+  // Same convention as every other run here: ceil(run / boardLen) + 1 stick.
+  (WALLS||[]).forEach(function(w) {
+    if (w.encl !== 'partial') return;
+    var _pwPS  = wallPS(w.id);
+    var _pwBL  = eaveTrimBoardLen(_pwPS);
+    var _pwRun = (w.id === 'left' || w.id === 'right') ? (Q.l || 0) : (Q.w || 0);
+    if (!(_pwRun > 0)) return;
+    add(_pwPS, Math.ceil(_pwRun / _pwBL) + 1);
   });
 
   // Single slope: 3 enclosed walls — right eave + front gable + back gable
