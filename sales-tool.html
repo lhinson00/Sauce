@@ -9601,6 +9601,50 @@ window._spMark = function(grp, from, part, unit){
 
 
 
+
+// A post is drawn in two pieces -- the part you can see and the 4' in the
+// ground -- so neither piece is the length the list buys. A 10' building's eave
+// post is PT6614: 9.88' standing plus 4' buried, bought as a 14'. Pair the two
+// pieces, stamp them with the post they make, and they light as one member.
+window._pairPosts = function(grps, Sc){
+  if (typeof THREE === 'undefined') return;
+  var scn = (window._3d && window._3d.scene) || null;
+  if (!scn) return;
+  var sc1 = Sc || window._spSc || 0.1;
+  var tops = [], buried = [];
+  scn.traverse(function(o){
+    if (!o.isMesh) return;
+    var u = o.userData || {};
+    if (u.sPart === 'post') tops.push(o);
+    else if (u.sPart === 'postBuried') buried.push(o);
+  });
+  if (!tops.length) return;
+  function box(o){ return new THREE.Box3().setFromObject(o); }
+  tops.forEach(function(t, i){
+    var bt = box(t), ct = new THREE.Vector3(); bt.getCenter(ct);
+    var mate = null, best = 1e9;
+    buried.forEach(function(bm){
+      var bb = box(bm), cb = new THREE.Vector3(); bb.getCenter(cb);
+      var d = Math.abs(cb.x - ct.x) + Math.abs(cb.z - ct.z);
+      if (d < best) { best = d; mate = { m:bm, b:bb }; }
+    });
+    var lo = bt.min.y, hi = bt.max.y;
+    if (mate && best < 0.6 * sc1) lo = Math.min(lo, mate.b.min.y);
+    var ft = (hi - lo) / sc1;
+    // Posts are bought in even lengths, so round up to the next one.
+    var stock = Math.ceil(ft / 2) * 2;
+    if (!(stock > 0)) return;
+    var unit = 'post:' + i;
+    // _spLen is where measure() caches the drawn length, so the length this
+    // post is bought at goes on its own key.
+    t.userData._spStockLen = stock; t.userData.sUnit = unit;
+    if (mate && best < 0.6 * sc1) {
+      mate.m.userData._spStockLen = stock;
+      mate.m.userData.sUnit = unit;
+    }
+  });
+};
+
 // A gable extension continues the main roof, so the truss on the attach line is
 // the main building's own gable truss -- the list says as much, and does not
 // bill it twice. The model draws one for the extension in the same place, so
@@ -11596,8 +11640,15 @@ window.SauceParts = window.SauceParts || (function(){
         meshes.forEach(function(m){
           if (!useBuy && m.userData && m.userData.sRun && _done[m.userData.sRun]) return;
           var buy = m.userData && m.userData.sBuyFt;
+          // Where a member is drawn in pieces we work its bought length out from
+          // the pieces, and that wins: the corner posts carry sBuyFt 16 but are
+          // 9.88' standing on 4' buried, so they are the 14' the eave line buys.
+          if (m.userData && m.userData._spStockLen != null) buy = m.userData._spStockLen;
           if (useBuy) { if (buy === L) out.push({ m:m, b:null }); return; }
-          var len = m.userData._spLen;
+          // A member drawn in more than one piece carries the length it is
+          // bought at; everything else is measured as drawn.
+          var len = (m.userData._spStockLen != null)
+                  ? m.userData._spStockLen : m.userData._spLen;
           if (len == null) return;
           // Trim is bought in stock lengths and cut. A run longer than the board is
           // made of that many boards; anything shorter is cut from one.
@@ -11608,6 +11659,13 @@ window.SauceParts = window.SauceParts || (function(){
           }
           var _planned = (entry.key === 'purlin' || entry.key === 'girt'
                        || entry.key === 'dividerGirt' || entry.key === 'header');
+          // A stamped stock length is exact -- posts are bought at 14, 16, 18, 20
+          // -- so it must match exactly. The ±12% used for measured members let
+          // the 16' line claim the 14' corners and the 18' gable posts as well.
+          if (m.userData._spStockLen != null) {
+            if (Math.abs(len - L) < 0.01 && !_planned) { out.push({ m:m, b:null }); }
+            return;
+          }
           if (Math.abs(len - L) <= tol && !_planned) { out.push({ m:m, b:null }); return; }
           // A girt run is cut from whatever stock reaches across it, which can be
           // longer than the run: a 15' divider is one 16' stick. Gating on
@@ -11652,7 +11710,9 @@ window.SauceParts = window.SauceParts || (function(){
             });
             shown++; lit++;
             label(e.m, null, shown);
-            var r0 = Math.round((e.m.userData._spLen)*2)/2; lens[r0] = (lens[r0]||0)+1;
+            var _lr = (e.m.userData._spStockLen != null)
+                    ? e.m.userData._spStockLen : e.m.userData._spLen;
+            var r0 = Math.round(_lr*2)/2; lens[r0] = (lens[r0]||0)+1;
             return;
           }
           lit++;
@@ -25927,12 +25987,22 @@ function applyVoiceQuote(parsed, overlay) {
             // Headers — a 2x12 along the top of the posts on each eave wall, on the
             // inside and the outside face, which is why the list buys two per wall.
             window._spPart = 'header';
-            var _hdD = 0.055, _hdT = 0.022, _hdOff = 0.022;
+            // One board on each face of the post, which is why the list buys two
+            // per wall. Both were offset the same distance from the wall line, so
+            // the pair straddled the wall rather than the post and the inside
+            // board ran through the timber. Seat each one against a post face:
+            // the post stands with its outer face on the wall line, so the
+            // outside board sits just outboard of that and the inside board a
+            // post's thickness in.
+            var _hdD = 0.055, _hdT = 0.022, _pwS = 0.075;
             [{id:'left', x:-hw2},{id:'right', x:hw2}].forEach(function(ew){
               if (_wOpenF(ew.id)) return;
-              [-1, 1].forEach(function(face){
+              var _in = (ew.x < 0) ? 1 : -1;      // toward the inside of the building
+              [ ew.x - _in * (_hdT/2),            // outside face of the post
+                ew.x + _in * (_pwS + _hdT/2)      // inside face of the post
+              ].forEach(function(px){
                 var m = new THREE.Mesh(new THREE.BoxGeometry(_hdT, _hdD, sl), _hdrMat);
-                m.position.set(ew.x + face*_hdOff, sh - _hdD/2, 0);
+                m.position.set(px, sh - _hdD/2, 0);
                 m.castShadow = true; grps.framing.add(m);
               });
             });
@@ -27029,6 +27099,7 @@ function applyVoiceQuote(parsed, overlay) {
         try { window._metalPanelMarkers(grps, Sc); } catch(e) {}
         try { window._trimMarkers(grps, Sc); } catch(e) {}
         try { window._markSharedExtTruss(grps, Sc); } catch(e) {}
+        try { window._pairPosts(grps, Sc); } catch(e) {}
         try { window._postSideCollect(grps); window._postSideSync(); } catch(e) {}
         if (typeof _wallsVisible    !== 'undefined') { grps.wallPanels.visible = _wallsVisible; grps.walls.visible = _wallsVisible; grps.doors.visible = _wallsVisible; }
         if (typeof _roofVisible     !== 'undefined') {
@@ -32314,7 +32385,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M365-1216';
+window.SAUCE_BUILD = 'M368-1216';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
