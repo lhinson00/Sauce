@@ -11208,6 +11208,8 @@ function renderSheds(){
           + '<option value=""'+(sc.ownPitch?'':' selected')+'>Match main roof</option>'
           + [1,2,3,4,5,6,7,8,9,10,11,12].map(function(p){return '<option value="'+p+'"'+((sc.ownPitch && sc.gablePitch==p)?' selected':'')+'>'+p+'/12</option>';}).join('')
           + '</select></div></div>';
+        extraOptions+='<div class="shed-row"><div><div class="shed-label">Truss Bay</div>'
+          +'<input class="shed-inp" type="number" value="'+(sc.bayPS||sc.w||12)+'" min="1" step="1" title="Bay the steel trusses land on where this extension meets the building. Defaults to the extension depth. A side shed running past this extension uses the same bay for the length it crosses." onchange="setShedProp('+sc.id+',\'bayPS\',this.value);scheduleBuild()"></div></div>';
         extraOptions+='<div class="shed-row"><div><div class="shed-label">Post Spacing</div>'
           +'<input class="shed-inp" type="number" value="'+(sc.gablePS||10)+'" min="1" step="1" onchange="setShedProp('+sc.id+',\'gablePS\',this.value);scheduleBuild()"></div>'
           +'<div><div class="shed-label">Drop (ft)</div>'
@@ -31434,7 +31436,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M336-1215';
+window.SAUCE_BUILD = 'M337-1216';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -43904,6 +43906,61 @@ window.SauceMaterials.calcSteelShedPurlins = function(Q, shedCfgs) {
 
   var groups = {};
 
+  // ── Bay segments ───────────────────────────────────────────────────────────
+  // Steel trusses land on posts, so a purlin run is only as uniform as the posts
+  // under it. A gable extension set 12' off the building is a single 12' bay,
+  // and a side shed running past that extension inherits that bay for the length
+  // it crosses. Returns the run broken into {len, spacing} pieces so each is
+  // filled on its own spacing rather than the whole run on one figure.
+  // Override per shed with sc.bayPS (extension depth) if the posts differ.
+  function gableExtDepth(wallId) {
+    // depth of a gable extension sitting on the gable end this shed runs past
+    var g = (shedCfgs || []).filter(function(x){
+      return x && x.type === 'gable' && (x.wall === 'front' || x.wall === 'back');
+    });
+    for (var i = 0; i < g.length; i++) if (g[i].w) return g[i].w;
+    return 0;
+  }
+
+  window.shedRunSegments = function(sc, baseSpacing) {
+    // A gable extension is one bay as deep as the extension, unless its posts
+    // say otherwise.
+    if (sc.type === 'gable' && (sc.wall === 'front' || sc.wall === 'back')) {
+      var gps = parseFloat(sc.bayPS) || sc.w;
+      return [{ len: sc.w, spacing: gps }];
+    }
+    var runLen  = sc.l;
+    var isEave  = (sc.wall === 'left' || sc.wall === 'right');
+    var mainLen = isEave ? (Q.l || 0) : (Q.w || 0);
+    var over    = runLen - mainLen;
+    // Only treat the overrun as an extension bay when it matches one.
+    if (isEave && over > 0.01) {
+      var depth = gableExtDepth(sc.wall);
+      if (depth && Math.abs(depth - over) < 0.01) {
+        var bps = parseFloat(sc.bayPS) || depth;
+        return [{ len: mainLen, spacing: baseSpacing },
+                { len: over,    spacing: bps }];
+      }
+    }
+    return [{ len: runLen, spacing: baseSpacing }];
+  };
+
+  // fill a run that may change spacing part way along
+  function fillRun(sc, totalLen, baseSpacing) {
+    var segs = window.shedRunSegments(sc, baseSpacing);
+    // segments only describe the shed's own primary run; anything else
+    // (wrap legs, gable faces) keeps the single spacing it was given
+    var sum = 0;
+    for (var i = 0; i < segs.length; i++) sum += segs[i].len;
+    if (Math.abs(sum - totalLen) > 0.01) return fillLength(totalLen, baseSpacing);
+    var out = {};
+    segs.forEach(function(sg){
+      var b = fillLength(sg.len, sg.spacing);
+      Object.keys(b).forEach(function(len){ out[len] = (out[len] || 0) + b[len]; });
+    });
+    return out;
+  }
+
   // Main building cup map (mirrors calcSteelPurlins) — used for gable extensions
   // because they continue the main building's roof at the same width.
   var mainCupsMap = {
@@ -43928,7 +43985,8 @@ window.SauceMaterials.calcSteelShedPurlins = function(Q, shedCfgs) {
       var gCups = isGableGAttached ? mainCupsMap[Q.w] : mainCupsMap[sc.w];
       if (!gCups) return;
       var gLen  = isGableGAttached ? sc.w : sc.l;
-      var gBoards = fillLength(gLen, spacing);
+      var gBoards = isGableGAttached ? fillRun(sc, gLen, spacing)
+                                     : fillLength(gLen, spacing);
       Object.keys(gBoards).forEach(function(len) {
         var runs     = gBoards[len];
         var quantity = Math.ceil(runs * gCups);
@@ -43958,7 +44016,7 @@ window.SauceMaterials.calcSteelShedPurlins = function(Q, shedCfgs) {
     }
 
     // Primary leg
-    var boards = fillLength(sc.l, spacing);
+    var boards = fillRun(sc, sc.l, spacing);
     Object.keys(boards).forEach(function(len) {
       var runs     = boards[len];
       var quantity = Math.ceil(runs * cups);
