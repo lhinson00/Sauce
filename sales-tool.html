@@ -9598,6 +9598,182 @@ window._spMark = function(grp, from, part, unit){
   }
 };
 
+
+// ── METAL PANEL PIECES ──────────────────────────────────────────────────────
+// The walls are drawn as one surface with decorative ribs, so there was no such
+// thing as "a panel" to point at: every metal line lit the whole wall. This lays
+// one invisible piece per panel course, at its real place and stamped with the
+// cut length the list buys, so a 17' gable line lights the four 17' panels and
+// nothing else. Nothing visible changes -- the pieces only show when lit.
+window._metalPanelMarkers = function(grps, Sc){
+  if (!grps || typeof THREE === 'undefined') return;
+  var sc = (window._3d && window._3d.scene) || null;
+  if (!sc) return;
+  var G = window._metalMarkGrp;
+  if (G && G.parent) G.parent.remove(G);
+  G = window._metalMarkGrp = new THREE.Group();
+  G.name = 'metalMarks';
+  sc.add(G);
+  grps.metalMarks = G;
+
+  var Q = window._Q || {}, WALLS = window._WALLS || [];
+  if (!Q.w || !Q.l) return;
+  var w = Q.w, l = Q.l, h = Q.h, pitch = parseFloat(Q.pitch) || 4;
+  var mat = new THREE.MeshBasicMaterial({ color:0xffffff, side:THREE.DoubleSide,
+              transparent:true, opacity:0.9, depthTest:false });
+
+  function quad(pts, ud){
+    var g = new THREE.BufferGeometry();
+    var v = new Float32Array([
+      pts[0],pts[1],pts[2],  pts[3],pts[4],pts[5],  pts[6],pts[7],pts[8],
+      pts[0],pts[1],pts[2],  pts[6],pts[7],pts[8],  pts[9],pts[10],pts[11] ]);
+    g.setAttribute('position', new THREE.BufferAttribute(v,3));
+    var m = new THREE.Mesh(g, mat);
+    m.visible = false;
+    m.userData = ud;
+    G.add(m);
+  }
+  function wallOf(id){ return (WALLS||[]).filter(function(x){ return x.id===id; })[0] || {}; }
+  function enclosed(id){ var c = wallOf(id).encl; return c === 'enclosed' || c === 'partial'; }
+
+  var PW = 3;                                  // panel width, feet
+  var hs = w / 2, rise = hs * pitch / 12;      // gable half span and rise
+
+  // ── Sidewall metal: eave walls, one panel every 3' along the length ──────
+  ['left','right'].forEach(function(id){
+    if (!enclosed(id)) return;
+    var x = (id === 'left' ? -w/2 : w/2) * Sc;
+    var n = Math.ceil(l / PW - 0.001);
+    for (var i = 0; i < n; i++){
+      var z0 = (-l/2 + i*PW) * Sc, z1 = (-l/2 + Math.min((i+1)*PW, l)) * Sc;
+      quad([x,0,z0,  x,0,z1,  x,h*Sc,z1,  x,h*Sc,z0],
+           { sPart:'metalPanel', sRole:'wall', sMetalKind:'sidewall',
+             sFace:(id==='left'?'-3|0|0':'3|0|0'), sArea:'main', sWallId:id });
+    }
+  });
+
+  // ── Gable metal: the triangle steps up 3' at a time from each corner ─────
+  ['front','back'].forEach(function(id){
+    if (!enclosed(id)) return;
+    var z = (id === 'front' ? -l/2 : l/2) * Sc;
+    var face = (id === 'front' ? '0|0|-3' : '0|0|3');
+    var per = Math.ceil(hs / PW - 0.001);      // panels from a corner to the peak
+    [-1, 1].forEach(function(side){
+      for (var i = 0; i < per; i++){
+        var d0 = i*PW, d1 = Math.min((i+1)*PW, hs);     // distance in from the corner
+        var xa = side < 0 ? (-hs + d0) : (hs - d0);
+        var xb = side < 0 ? (-hs + d1) : (hs - d1);
+        var ya = h + d0 * pitch / 12, yb = h + d1 * pitch / 12;
+        quad([xa*Sc,0,z,  xb*Sc,0,z,  xb*Sc,yb*Sc,z,  xa*Sc,ya*Sc,z],
+             { sPart:'metalPanel', sRole:'wall', sMetalKind:'gable',
+               sFace:face, sArea:'main', sWallId:id, sCourse:i });
+      }
+    });
+  });
+
+  // ── Roof metal: a panel every 3' along the ridge, on each slope ─────────
+  var sheds = window._shedConfigs || [];
+  function gableExtDepth(){
+    for (var i = 0; i < sheds.length; i++){
+      var x = sheds[i];
+      if (x && x.type === 'gable' && (x.wall === 'front' || x.wall === 'back')) return x.w || 0;
+    }
+    return 0;
+  }
+  var extD = gableExtDepth();
+  var extOnBack = sheds.some(function(x){ return x && x.type==='gable' && x.wall==='back'; });
+  var zA = (-l/2 - (extOnBack ? 0 : extD)) * Sc;
+  var zB = ( l/2 + (extOnBack ? extD : 0)) * Sc;
+  var roofLen = (zB - zA) / Sc;
+  if (Q.roofStyle !== 'singleSlope') {
+    [['left', -1], ['right', 1]].forEach(function(e){
+      var sideId = e[0], sgn = e[1];
+      var nR = Math.ceil(roofLen / PW - 0.001);
+      for (var i = 0; i < nR; i++){
+        var z0 = zA + i*PW*Sc, z1 = zA + Math.min((i+1)*PW, roofLen)*Sc;
+        quad([0, (h+rise)*Sc, z0,  0, (h+rise)*Sc, z1,
+              sgn*hs*Sc, h*Sc, z1,  sgn*hs*Sc, h*Sc, z0],
+             { sPart:'metalPanel', sRole:'roof', sMetalKind:'roof',
+               sFace:(sgn<0?'-1|3|0':'1|3|0'), sArea:'main', sSlope:sideId });
+      }
+    });
+  }
+
+  // ── Side shed roof: a panel every 3' along the shed ─────────────────────
+  sheds.forEach(function(sc2, idx){
+    if (!sc2 || !sc2.w || !sc2.l) return;
+    if (sc2.wall !== 'left' && sc2.wall !== 'right') return;
+    var sgn2 = (sc2.wall === 'left') ? -1 : 1;
+    var lt = parseFloat(sc2.ltPitch) || 2;
+    var yA = h * Sc, yB = (h - sc2.w * lt / 12) * Sc;
+    var xA = sgn2 * hs * Sc, xB = sgn2 * (hs + sc2.w) * Sc;
+    var zs = (-l/2) * Sc, nS = Math.ceil(sc2.l / PW - 0.001);
+    for (var i = 0; i < nS; i++){
+      var z0 = zs + i*PW*Sc, z1 = zs + Math.min((i+1)*PW, sc2.l)*Sc;
+      quad([xA, yA, z0,  xA, yA, z1,  xB, yB, z1,  xB, yB, z0],
+           { sPart:'metalPanel', sRole:'roof', sMetalKind:'shedRoof',
+             sFace:(sgn2<0?'-1|-3|0':'1|-3|0'), sArea:'shed', sIdx:idx });
+    }
+  });
+
+  // Stamp each piece with the cut length the list buys for its course, read off
+  // the list itself so the two cannot disagree.
+  try { window._metalStampLengths(); } catch(e) {}
+};
+
+// Pair the drawn courses with the lengths the material list bills.
+window._metalStampLengths = function(){
+  var G = window._metalMarkGrp; if (!G) return;
+  var SM = window.SauceMaterials; if (!SM) return;
+  var rows = [];
+  try {
+    var key = window._matActiveKey || 'steel';
+    rows = (window._finalMaterialItems ? window._finalMaterialItems(key) : []) || [];
+  } catch(e) { return; }
+  function ft(ml){
+    if (!ml) return null;
+    var str = String(ml);
+    var f = str.match(/(\d+(?:\.\d+)?)\s*'/), i = str.match(/(\d+(?:\.\d+)?)\s*"/);
+    if (!f && !i) return null;
+    return (f ? parseFloat(f[1]) : 0) + (i ? parseFloat(i[1]) / 12 : 0);
+  }
+  // Gable: the list gives a length per course, shortest at the corner.
+  var gab = rows.filter(function(r){
+    return /^Gable Metal$/i.test(r.description || '') && ft(r.metalLength);
+  }).map(function(r){ return { ft:ft(r.metalLength), qty:r.quantity }; })
+    .sort(function(a,b){ return a.ft - b.ft; });
+  var side = rows.filter(function(r){
+    return /Sidewall Metal/i.test(r.description || '') && ft(r.metalLength);
+  }).map(function(r){ return ft(r.metalLength); });
+  // Roof: the two slopes can differ -- a slope carrying a side shed bills 1'
+  // longer -- so the longer length goes to the side the shed is on.
+  var roofRows = rows.filter(function(r){
+    return /^Main Building$/i.test(r.description || '') && /Roof Metal/i.test(r.category || '')
+           && ft(r.metalLength);
+  }).map(function(r){ return ft(r.metalLength); }).sort(function(a,b){ return a-b; });
+  var shedRows = rows.filter(function(r){
+    return /^Side Shed$/i.test(r.description || '') && ft(r.metalLength);
+  }).map(function(r){ return ft(r.metalLength); });
+  var shedSide = null;
+  (window._shedConfigs || []).forEach(function(x){
+    if (x && (x.wall === 'left' || x.wall === 'right') && !shedSide) shedSide = x.wall;
+  });
+  G.children.forEach(function(m){
+    var u = m.userData || {};
+    if (u.sMetalKind === 'gable' && gab.length) {
+      var c = Math.min(u.sCourse || 0, gab.length - 1);
+      u.sPanelFt = gab[c].ft;
+    } else if (u.sMetalKind === 'sidewall' && side.length) {
+      u.sPanelFt = side[0];
+    } else if (u.sMetalKind === 'roof' && roofRows.length) {
+      if (roofRows.length === 1) u.sPanelFt = roofRows[0];
+      else u.sPanelFt = (u.sSlope === shedSide) ? roofRows[roofRows.length-1] : roofRows[0];
+    } else if (u.sMetalKind === 'shedRoof' && shedRows.length) {
+      u.sPanelFt = shedRows[0];
+    }
+  });
+};
+
 // An attachment draws its roof, its walls and its trim into one group, so the
 // Roof and Walls toggles had nothing to aim at: Hide Walls left attachment walls
 // standing and Hide Roof took the whole attachment away, walls and all. Each flat
@@ -10162,6 +10338,18 @@ window.SauceParts = window.SauceParts || (function(){
   // to point at, so they say so rather than reading as an unmapped line.
   var HARDWARE = /screw|\bnail|\bbolts?\b|\blag\b|bracket|hanger|sealant|sealer|sackcrete|pallet|\bfee\b|crane|closure|\bglue\b|caulk|tape|fastener|\bclip\b|anchor/i;
 
+  // "21'5\"" -> 21.417. A metal line names the exact panel it buys, and on a
+  // gable every course is a different length, so without this one line lit the
+  // whole wall and seven lines all lit the same panels.
+  function _metalFt(ml){
+    if (!ml) return null;
+    var str = String(ml);
+    var f = str.match(/(\d+(?:\.\d+)?)\s*'/);
+    var i = str.match(/(\d+(?:\.\d+)?)\s*"/);
+    if (!f && !i) return null;
+    return (f ? parseFloat(f[1]) : 0) + (i ? parseFloat(i[1]) / 12 : 0);
+  }
+
   function resolve(item){
     if (!item) return null;
     var text = [item.description||'', item.sku||'', item.detail||''].join(' ');
@@ -10179,8 +10367,29 @@ window.SauceParts = window.SauceParts || (function(){
         // Length is read off the model, not off the line. The detail field carries
         // spacings, spans and pitches as well as stock lengths — "Every 2ft up wall"
         // is not a 2ft girt — so matching on it filtered out correct members.
+        var _mft = _metalFt(item.metalLength);
+        if (MAP[i].panel && _mft && window._metalMarkGrp) {
+          var _cat = String(item.category || '');
+          var _kind = /sidewall/i.test(desc)        ? 'sidewall'
+                    : /^side shed$/i.test(desc)     ? 'shedRoof'
+                    : /gable/i.test(desc)           ? 'gable'
+                    : (/^main building$/i.test(desc) && /roof metal/i.test(_cat)) ? 'roof'
+                    : null;
+          var _hit = 0;
+          window._metalMarkGrp.children.forEach(function(mm){
+            var u = mm.userData || {};
+            if (_kind && u.sMetalKind !== _kind) return;
+            if (Math.abs((u.sPanelFt || 0) - _mft) > 0.02) return;
+            _hit++;
+          });
+          if (_hit) {
+            return { key:'metalPanel', groups:['metalMarks'], label:'metal panels',
+                     panelFt:_mft, mkind:_kind, area:a, where:a.label };
+          }
+        }
         return { key: MAP[i].key, keys: MAP[i].keys, groups: MAP[i].groups, label: MAP[i].label,
                  role: MAP[i].role, panel: MAP[i].panel,
+                 mlenFt: _mft,
                  area: a, where: a.label };
       }
     }
@@ -10196,7 +10405,7 @@ window.SauceParts = window.SauceParts || (function(){
     var out = [];
     var wanted = (entry.groups||[]).slice();
     // Members that live in a mixed group carry their own stamp instead.
-    if (entry.key && wanted.indexOf('shed') < 0) wanted.push('shed');
+    if (entry.key && entry.key !== 'metalPanel' && wanted.indexOf('shed') < 0) wanted.push('shed');
     var MIXED = { shed:1, framing:1, walls:1, wallPanels:1, roof:1, posts:1, mainPosts:1, trusses:1 };
     wanted.forEach(function(name){
       var grp = g[name]; if (!grp) return;
@@ -10205,6 +10414,12 @@ window.SauceParts = window.SauceParts || (function(){
         if (!o.isMesh || !o.material) return;
         if (o.userData && o.userData.notAPart) return;
         if (_claimed && _claimed.indexOf(o) >= 0) return;
+        if (entry.key === 'metalPanel') {
+          var _u = o.userData || {};
+          if (_u.sPart !== 'metalPanel') return;
+          if (entry.mkind && _u.sMetalKind !== entry.mkind) return;
+          if (entry.panelFt && Math.abs((_u.sPanelFt || 0) - entry.panelFt) > 0.02) return;
+        }
         if (entry.role) {
           if (!(o.userData && o.userData.sRole === entry.role)) return;
         } else if (mixed) {
@@ -25532,7 +25747,31 @@ function applyVoiceQuote(parsed, overlay) {
               // Main building: z0=-sl/2, step=sPS*Sc
               var tZ0 = -sl/2;
               var tCount = Math.round(Q.l / sPS);
-              for (var ti = 0; ti <= tCount; ti++) {
+              // Truss stations. Normally these are the main building's, clipped to
+              // the shed. A shed running past the building alongside a gable
+              // extension needs its own: driven off Q.l the run stopped at the
+              // building and the end truss was never drawn, so the list billed 7
+              // and the model held 6.
+              var _tZ = null;
+              try {
+                if (sc.wall === 'left' || sc.wall === 'right') {
+                  var _segs = window.ShedPurlinPlan
+                    ? window.ShedPurlinPlan.segments(Q, sc, window._shedConfigs || [], sPS)
+                    : null;
+                  if (_segs && _segs.length > 1) {
+                    _tZ = [];
+                    var _start = shedCOff - ssl / 2, _at = 0;
+                    _tZ.push(_start);
+                    _segs.forEach(function(sg){
+                      var n = Math.max(1, Math.round(sg.len / sg.spacing));
+                      var w = sg.len / n;
+                      for (var i = 0; i < n; i++) { _at += w; _tZ.push(_start + _at * Sc); }
+                    });
+                  }
+                }
+              } catch(e) { _tZ = null; }
+              var _tN = _tZ ? _tZ.length : (tCount + 1);
+              for (var ti = 0; ti < _tN; ti++) {
                 // Stamp each shed truss as its own unit. Unstamped, these never
                 // lit from the material list: the "Steel Side Shed Trusses" line
                 // found nothing to highlight because nothing in the model said
@@ -25544,7 +25783,7 @@ function applyVoiceQuote(parsed, overlay) {
                 // its shed, so without it the line still matched nothing.
                 var _stStart = grps.trusses.children.length;
                 var _stIdx = (window._shedConfigs || []).indexOf(sc);
-                var zp = tZ0 + ti * sPS * Sc;
+                var zp = _tZ ? _tZ[ti] : (tZ0 + ti * sPS * Sc);
                 // Only render if within shed Z extents
                 var shedZmin = shedCOff - ssl/2 - 0.01;
                 var shedZmax = shedCOff + ssl/2 + 0.01;
@@ -26254,6 +26493,7 @@ function applyVoiceQuote(parsed, overlay) {
         try { window._shedStudFrame(grps, Sc); } catch(e) {}
         try { window._postBuyTag(grps, Sc); } catch(e) {}
         try { window._postFootings(grps, Sc); } catch(e) {}
+        try { window._metalPanelMarkers(grps, Sc); } catch(e) {}
         try { window._postSideCollect(grps); window._postSideSync(); } catch(e) {}
         if (typeof _wallsVisible    !== 'undefined') { grps.wallPanels.visible = _wallsVisible; grps.walls.visible = _wallsVisible; grps.doors.visible = _wallsVisible; }
         if (typeof _roofVisible     !== 'undefined') {
@@ -31539,7 +31779,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M344-1216';
+window.SAUCE_BUILD = 'M349-1216';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
