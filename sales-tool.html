@@ -10187,6 +10187,9 @@ window.SauceParts = window.SauceParts || (function(){
     return null;
   }
 
+  var _claimed = null;     // on a combined row, meshes already lit by an earlier label
+  var _lastCollect = null; // what the most recent collect() returned
+
   function collect(entry){
     var g = _grps(); if (!g) return [];
     var cfgs = window._shedConfigs || [];
@@ -10201,6 +10204,7 @@ window.SauceParts = window.SauceParts || (function(){
       grp.traverse(function(o){
         if (!o.isMesh || !o.material) return;
         if (o.userData && o.userData.notAPart) return;
+        if (_claimed && _claimed.indexOf(o) >= 0) return;
         if (entry.role) {
           if (!(o.userData && o.userData.sRole === entry.role)) return;
         } else if (mixed) {
@@ -10223,6 +10227,7 @@ window.SauceParts = window.SauceParts || (function(){
         out.push(o);
       });
     });
+    _lastCollect = out;
     return out;
   }
 
@@ -10392,13 +10397,26 @@ window.SauceParts = window.SauceParts || (function(){
     // building rule.
     var _ix = m && m.userData && m.userData.sIdx;
     var _cf = (_ix != null) ? (window._shedConfigs || [])[_ix] : null;
-    if (_cf && _cf.type !== 'gable') {
+    // Steel shed purlins -- including a gable extension -- are laid out by the
+    // same plan the material list bills off, so the lit boards are the billed
+    // boards even where one bay differs from the rest of the run.
+    if (_cf && window.ShedPurlinPlan && (window._Q || {}).truss === 'Steel') {
       var _ps = 10;
       try {
-        var _w = (window._WALLS || []).filter(function(x){ return x.id === _cf.wall; })[0];
+        var _w = (window._WALLS || []).filter(function(x){ return x.id === 'left'; })[0];
         _ps = parseFloat((_w && _w.postSpacing) || (window._Q||{}).postSpacing || 10) || 10;
       } catch(e) {}
-      var _bl = (_ps <= 10) ? _ps * 2 : (_ps === 12 ? 20 : _ps);
+      var _lay = window.ShedPurlinPlan.layout(window._Q || {}, _cf,
+                   window._shedConfigs || [], runFt, _ps);
+      if (_lay) return _lay;
+    }
+    if (_cf && _cf.type !== 'gable') {
+      var _ps2 = 10;
+      try {
+        var _w2 = (window._WALLS || []).filter(function(x){ return x.id === _cf.wall; })[0];
+        _ps2 = parseFloat((_w2 && _w2.postSpacing) || (window._Q||{}).postSpacing || 10) || 10;
+      } catch(e) {}
+      var _bl = (_ps2 <= 10) ? _ps2 * 2 : (_ps2 === 12 ? 20 : _ps2);
       var _o = [], _a = 0, _r = runFt, _g2 = 0;
       while (_r > 0.05 && _g2++ < 200) {
         var _L = (_r >= _bl) ? _bl : 10;
@@ -10473,8 +10491,14 @@ window.SauceParts = window.SauceParts || (function(){
       var SM = window.SauceMaterials;
       if (!SM || !SM.girtRuns) return null;
       var Qq = window._Q || {};
-      var ev = (window._WALLS || []).filter(function(x){ return x.id === 'left'; })[0];
-      var ps = ev ? (ev.postSpacing || Qq.postSpacing || 10) : (Qq.postSpacing || 10);
+      // The girt carries which way it runs: z is an eave wall, x is a gable end.
+      // Taking the left wall's spacing for all of them put gable girts on the
+      // wrong bays whenever the two spacings differ.
+      var axis = '';
+      try { axis = String((m && m.userData && m.userData.sRun) || '').split('|')[1] || ''; } catch(e){}
+      var wantId = (axis === 'x') ? 'front' : 'left';
+      var wl = (window._WALLS || []).filter(function(x){ return x.id === wantId; })[0];
+      var ps = wl ? (wl.postSpacing || Qq.postSpacing || 10) : (Qq.postSpacing || 10);
       var runs = SM.girtRuns(runFt, ps);
       if (!runs) return null;
       var lens = Object.keys(runs).map(parseFloat).sort(function(a, b){ return b - a; });
@@ -10586,8 +10610,70 @@ window.SauceParts = window.SauceParts || (function(){
              t:Math.max(0.02, Math.min(0.08, across*0.5)) };
   }
 
+  // A combined row bills several different members on one line --
+  // "Steel Truss Roof Purlins (32) -- Steel Side Shed Purlins (9) -- Sidewall
+  // Girts (16)". resolve() stops at the first label it matches, so clicking the
+  // row used to light the roof purlins alone and then measure them against the
+  // combined count. Split the row back into its parts and light each one where
+  // it is, each in its own colour.
+  function splitCombined(item){
+    var d = (item && item.description) || '';
+    if (d.indexOf('--') < 0) return null;
+    var out = [];
+    d.split(/\s*--\s*/).forEach(function(seg){
+      seg = seg.trim(); if (!seg) return;
+      var m = seg.match(/^(.*?)\s*\((\d+)\)\s*$/);
+      var label = (m ? m[1] : seg).trim();
+      if (!label) return;
+      var sub = {};
+      for (var k in item) if (Object.prototype.hasOwnProperty.call(item, k)) sub[k] = item[k];
+      sub.description = label;
+      if (m) sub.quantity = parseInt(m[2], 10);
+      sub._combPart = true;
+      out.push(sub);
+    });
+    return out.length > 1 ? out : null;
+  }
+
+  var _noClear = false;
+
   function highlight(item){
-    clear();
+    var parts = _noClear ? null : splitCombined(item);
+    if (parts) {
+      clear();
+      var got = [], total = 0;
+      // "Steel Side Shed Purlins" covers every attachment, "Steel Gable
+      // Extension Purlins" only the extension, so the two overlap. Light the
+      // narrowest label first and let each member belong to one label, or the
+      // extension boards get counted on both.
+      var ordered = parts.map(function(sub){
+        var n = 1e9;
+        try { var e = resolve(sub); if (e) n = collect(e).length; } catch(err){}
+        return { sub:sub, n:n };
+      }).sort(function(a, b){ return a.n - b.n; }).map(function(x){ return x.sub; });
+      _noClear = true;
+      _claimed = [];
+      try {
+        ordered.forEach(function(sub){
+          var r = null;
+          _lastCollect = null;
+          try { r = highlight(sub); } catch(e){}
+          if (r && r.ok) {
+            got.push(r); total += (r.count || 0);
+            (_lastCollect || []).forEach(function(mm){ _claimed.push(mm); });
+          }
+        });
+      } finally { _noClear = false; _claimed = null; }
+      got.sort(function(a, b){
+        return parts.map(function(p){ return p.description; }).indexOf(a.label)
+             - parts.map(function(p){ return p.description; }).indexOf(b.label);
+      });
+      if (!got.length) return { ok:false, reason:'none' };
+      return { ok:true, combined:true, count:total, parts:got,
+               key:got[0].key, label:got.map(function(r){ return r.label; }).join(' + '),
+               where:got[0].where };
+    }
+    if (!_noClear) clear();
     var entry = resolve(item);
     if (!entry) return { ok:false, reason:'unmapped' };
     if (entry.key === '_hardware') return { ok:false, reason:'hardware' };
@@ -10716,8 +10802,25 @@ window.SauceParts = window.SauceParts || (function(){
         });
         return by;
       }
+      // How many boards of THIS length a run really holds. Girts are cut to land
+      // on the posts, so the count comes from the same split the list bills. The
+      // old divide-the-wall-by-the-board rule put a 10' girt in every bay of a
+      // 50' wall, when the wall is 20 + 20 + 10 and only the last one is a 10'.
+      function runBoardCount(m, runFt, boardFt){
+        if (entry.key !== 'girt' && entry.key !== 'dividerGirt') return null;
+        var pl = null;
+        try { pl = girtPlan(runFt, m); } catch(e) { return null; }
+        if (!pl) return null;
+        var n = 0;
+        pl.forEach(function(q){
+          var nom = (q.nom != null) ? q.nom : q.len;
+          if (Math.abs(nom - boardFt) < 0.01) n++;
+        });
+        return n;
+      }
       function allocRun(grp, runFt, boardFt){
-        var n = Math.floor(runFt / boardFt + 0.02);
+        var planned = runBoardCount(grp[0], runFt, boardFt);
+        var n = (planned != null) ? planned : Math.floor(runFt / boardFt + 0.02);
         if (n < 1) return null;
         var tot = 0;
         grp.forEach(function(m){ tot += (m.userData._spLen || 0); });
@@ -10779,7 +10882,7 @@ window.SauceParts = window.SauceParts || (function(){
           if (entry.key === 'dividerGirt' || len > L - 0.01) {
             var b = boards(m, Lsc,
                            entry.key === 'purlin' ? purlinPlan
-                         : entry.key === 'dividerGirt' ? girtPlan : null,
+                         : (entry.key === 'girt' || entry.key === 'dividerGirt') ? girtPlan : null,
                            entry.key === 'purlin' ? _wantOH : null,
                            entry.key === 'purlin' ? _runsHint : null);
             if (b) out.push({ m:m, b:b });
@@ -31436,7 +31539,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M338-1216';
+window.SAUCE_BUILD = 'M344-1216';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -43871,6 +43974,100 @@ window.SauceMaterials.calcSteelPurlins = function(Q) {
 // Cups determined by shed width (from side shed truss cup table).
 // Runs based on shed length.
 
+// ── SHED PURLIN BOARD PLAN (shared) ─────────────────────────────────────────
+// One source for how a shed purlin run is cut up. The material list bills off
+// it and the 3D highlight positions off it, so the two cannot drift: before
+// this they were separate implementations and a run with a gable extension lit
+// boards that were not the ones being billed.
+window.ShedPurlinPlan = {
+  fill: function(totalLen, sp) {
+    if (sp === 12) {
+      if (totalLen % 12 === 0) { return { 12: totalLen / 12 }; }
+      var b12 = {}, r12 = totalLen;
+      if (r12 >= 12) { b12[12] = Math.floor(r12/12); r12 = r12%12; }
+      if (r12 > 0.01) { b12[10] = (b12[10]||0) + Math.ceil(r12/10); }
+      return b12;
+    }
+    // 8' spacing — steel truss lands on a post at every truss, so a purlin must
+    // splice on a truss: only 16' boards fit. Mirrors the main-building rule.
+    if (sp === 8) { return { 16: Math.ceil(totalLen / 16) }; }
+    if (totalLen % 20 === 0) { return { 20: totalLen / 20 }; }
+    var boards = {}, remaining = totalLen;
+    if (remaining >= 20) { boards[20] = Math.floor(remaining / 20); remaining = remaining % 20; }
+    if (remaining > 0.01) { boards[10] = (boards[10]||0) + Math.ceil(remaining / 10); }
+    return boards;
+  },
+
+  // Depth of a gable extension sitting on a gable end of this building.
+  extDepth: function(shedCfgs) {
+    var g = (shedCfgs || []).filter(function(x){
+      return x && x.type === 'gable' && (x.wall === 'front' || x.wall === 'back');
+    });
+    for (var i = 0; i < g.length; i++) if (g[i].w) return g[i].w;
+    return 0;
+  },
+
+  // Steel trusses land on posts, so a run is only as uniform as the posts under
+  // it. A gable extension set 12' off the building is a single 12' bay, and a
+  // side shed running past that extension inherits that bay for the length it
+  // crosses. sc.bayPS overrides the derived depth.
+  segments: function(Q, sc, shedCfgs, baseSpacing) {
+    if (!sc) return null;
+    if (sc.type === 'gable' && (sc.wall === 'front' || sc.wall === 'back')) {
+      return [{ len: sc.w, spacing: parseFloat(sc.bayPS) || sc.w }];
+    }
+    var isEave  = (sc.wall === 'left' || sc.wall === 'right');
+    var mainLen = isEave ? ((Q && Q.l) || 0) : ((Q && Q.w) || 0);
+    var over    = sc.l - mainLen;
+    if (isEave && over > 0.01) {
+      var depth = this.extDepth(shedCfgs);
+      if (depth && Math.abs(depth - over) < 0.01) {
+        return [{ len: mainLen, spacing: baseSpacing },
+                { len: over,    spacing: parseFloat(sc.bayPS) || depth }];
+      }
+    }
+    return [{ len: sc.l, spacing: baseSpacing }];
+  },
+
+  // Counts for a run, filled segment by segment.
+  fillRun: function(Q, sc, shedCfgs, totalLen, baseSpacing) {
+    var segs = this.segments(Q, sc, shedCfgs, baseSpacing);
+    if (!segs) return this.fill(totalLen, baseSpacing);
+    var sum = 0;
+    for (var i = 0; i < segs.length; i++) sum += segs[i].len;
+    if (Math.abs(sum - totalLen) > 0.01) return this.fill(totalLen, baseSpacing);
+    var out = {}, self = this;
+    segs.forEach(function(sg){
+      var b = self.fill(sg.len, sg.spacing);
+      Object.keys(b).forEach(function(len){ out[len] = (out[len] || 0) + b[len]; });
+    });
+    return out;
+  },
+
+  // Same boards, laid out in order along the run, for the highlight.
+  layout: function(Q, sc, shedCfgs, totalLen, baseSpacing) {
+    var segs = this.segments(Q, sc, shedCfgs, baseSpacing);
+    if (!segs) return null;
+    var sum = 0;
+    for (var i = 0; i < segs.length; i++) sum += segs[i].len;
+    if (Math.abs(sum - totalLen) > 0.01) segs = [{ len: totalLen, spacing: baseSpacing }];
+    var out = [], at = 0, self = this;
+    segs.forEach(function(sg){
+      var b = self.fill(sg.len, sg.spacing);
+      var lens = Object.keys(b).map(parseFloat).sort(function(x, y){ return y - x; });
+      var segEnd = at + sg.len;
+      lens.forEach(function(L){
+        for (var i = 0; i < b[L]; i++) {
+          out.push({ at: at, len: Math.min(L, Math.max(0, segEnd - at)), nom: L, end: false });
+          at += L;
+        }
+      });
+      at = segEnd;
+    });
+    return out.length ? out : null;
+  }
+};
+
 window.SauceMaterials.calcSteelShedPurlins = function(Q, shedCfgs) {
   if (Q.truss !== 'Steel') return [];
 
@@ -43884,24 +44081,7 @@ window.SauceMaterials.calcSteelShedPurlins = function(Q, shedCfgs) {
   var spacing   = eaveWallS ? (eaveWallS.postSpacing || Q.postSpacing || 10) : (Q.postSpacing || 10);
 
   function fillLength(totalLen, sp) {
-    if (sp === 12) {
-      if (totalLen % 12 === 0) { return { 12: totalLen / 12 }; }
-      var b12 = {}, r12 = totalLen;
-      if (r12 >= 12) { b12[12] = Math.floor(r12/12); r12 = r12%12; }
-      if (r12 > 0.01) { b12[10] = (b12[10]||0) + Math.ceil(r12/10); }
-      return b12;
-    }
-    // 8' spacing — steel truss lands on a post at every truss, so a purlin must splice
-    // on a truss: only 16' boards fit (one spans two 8' bays). SYP2616 only. Mirrors the
-    // main-building rule.
-    if (sp === 8) {
-      return { 16: Math.ceil(totalLen / 16) };
-    }
-    if (totalLen % 20 === 0) { return { 20: totalLen / 20 }; }
-    var boards = {}, remaining = totalLen;
-    if (remaining >= 20) { boards[20] = Math.floor(remaining / 20); remaining = remaining % 20; }
-    if (remaining > 0.01) { boards[10] = (boards[10]||0) + Math.ceil(remaining / 10); }
-    return boards;
+    return window.ShedPurlinPlan.fill(totalLen, sp);
   }
 
   var groups = {};
@@ -43909,59 +44089,10 @@ window.SauceMaterials.calcSteelShedPurlins = function(Q, shedCfgs) {
   // their own bucket so the description can show the two counts separately.
   var extGroups = {};
 
-  // ── Bay segments ───────────────────────────────────────────────────────────
-  // Steel trusses land on posts, so a purlin run is only as uniform as the posts
-  // under it. A gable extension set 12' off the building is a single 12' bay,
-  // and a side shed running past that extension inherits that bay for the length
-  // it crosses. Returns the run broken into {len, spacing} pieces so each is
-  // filled on its own spacing rather than the whole run on one figure.
-  // Override per shed with sc.bayPS (extension depth) if the posts differ.
-  function gableExtDepth(wallId) {
-    // depth of a gable extension sitting on the gable end this shed runs past
-    var g = (shedCfgs || []).filter(function(x){
-      return x && x.type === 'gable' && (x.wall === 'front' || x.wall === 'back');
-    });
-    for (var i = 0; i < g.length; i++) if (g[i].w) return g[i].w;
-    return 0;
-  }
-
-  window.shedRunSegments = function(sc, baseSpacing) {
-    // A gable extension is one bay as deep as the extension, unless its posts
-    // say otherwise.
-    if (sc.type === 'gable' && (sc.wall === 'front' || sc.wall === 'back')) {
-      var gps = parseFloat(sc.bayPS) || sc.w;
-      return [{ len: sc.w, spacing: gps }];
-    }
-    var runLen  = sc.l;
-    var isEave  = (sc.wall === 'left' || sc.wall === 'right');
-    var mainLen = isEave ? (Q.l || 0) : (Q.w || 0);
-    var over    = runLen - mainLen;
-    // Only treat the overrun as an extension bay when it matches one.
-    if (isEave && over > 0.01) {
-      var depth = gableExtDepth(sc.wall);
-      if (depth && Math.abs(depth - over) < 0.01) {
-        var bps = parseFloat(sc.bayPS) || depth;
-        return [{ len: mainLen, spacing: baseSpacing },
-                { len: over,    spacing: bps }];
-      }
-    }
-    return [{ len: runLen, spacing: baseSpacing }];
-  };
-
-  // fill a run that may change spacing part way along
+  // Bay segments and the per-segment fill both live in window.ShedPurlinPlan so
+  // the 3D highlight lays boards out exactly where this bills them.
   function fillRun(sc, totalLen, baseSpacing) {
-    var segs = window.shedRunSegments(sc, baseSpacing);
-    // segments only describe the shed's own primary run; anything else
-    // (wrap legs, gable faces) keeps the single spacing it was given
-    var sum = 0;
-    for (var i = 0; i < segs.length; i++) sum += segs[i].len;
-    if (Math.abs(sum - totalLen) > 0.01) return fillLength(totalLen, baseSpacing);
-    var out = {};
-    segs.forEach(function(sg){
-      var b = fillLength(sg.len, sg.spacing);
-      Object.keys(b).forEach(function(len){ out[len] = (out[len] || 0) + b[len]; });
-    });
-    return out;
+    return window.ShedPurlinPlan.fillRun(Q, sc, shedCfgs, totalLen, baseSpacing);
   }
 
   // Main building cup map (mirrors calcSteelPurlins) — used for gable extensions
@@ -69656,7 +69787,15 @@ window.openMaterialsModal = function(initialTab) {
             } catch(e){}
             try {
               var msg;
-              if (r.boards && r.boardFt) {
+              if (r.combined) {
+                // One line, several members. Name each with what lit for it so
+                // the counts can be read against the row's own breakdown.
+                msg = r.parts.map(function(p){
+                  return p.count + ' ' + p.label
+                       + (p.boardFt ? " @ " + p.boardFt + "'" : '')
+                       + ' on ' + p.where;
+                }).join('   |   ');
+              } else if (r.boards && r.boardFt) {
                 // The line names a board length, so say how many of that board are
                 // on the model against how many the line buys. They differ by the
                 // overage and by corner and jack pieces, and seeing both is the point.
