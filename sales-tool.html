@@ -17475,9 +17475,21 @@ function applyVoiceQuote(parsed, overlay) {
                 }
                 if (!posts.some(p => Math.abs(p.ft-wallLen)<0.01))
                     posts.push({ ft: wallLen, jamb: false, corner: true });
+                // Same jamb-snap rule as the material generator, so the model
+                // and the list stand the same posts. See getPostsForWall.
+                const _JSNAP = (window.JAMB_SNAP_FT != null) ? (+window.JAMB_SNAP_FT || 0) : 1.0;
                 wallDoors.forEach(d => {
                     [d.offset||0,(d.offset||0)+d.w].forEach(e => {
-                        const existing = posts.find(p => Math.abs(p.ft-e)<0.01);
+                        let existing = posts.find(p => Math.abs(p.ft-e)<0.01);
+                        if (!existing && _JSNAP > 0) {
+                            let _n = null, _nd = _JSNAP + 1e-9;
+                            posts.forEach(p => {
+                                if (p.jamb) return;
+                                const _dd = Math.abs(p.ft - e);
+                                if (_dd < _nd) { _nd = _dd; _n = p; }
+                            });
+                            existing = _n;
+                        }
                         if (existing) { existing.jamb = true; }
                         else { posts.push({ ft:e, jamb:true, corner:false }); }
                     });
@@ -30284,6 +30296,170 @@ function generatePostLayout(quiet) {
       }
 
 
+      // ── SHEET S1.2 — HEADER LAYOUT (PLAN) ──────────────────
+      // The same top-down view as S1.0, carrying the headers instead of the
+      // post bays. A header has to break on a post, so the run is laid against
+      // the wall's REAL post stations -- door jambs included -- by
+      // window.HeaderPlan, the same plan the material list buys from.
+      //
+      // Everything that is not a header is drawn quietly: the building outline
+      // thin, the posts small, the gable walls plain. The only heavy ink on the
+      // sheet is the two header runs and the joints between their boards.
+      function headerSheet(sheet){
+        var bandY=_frame();
+        var _lvl=false;
+        try { _lvl = ((Q.w||0) > 40) || !!((document.getElementById('st_lvlHeaders')||{}).checked); } catch(e){}
+
+        doc.setFont('helvetica','bold');doc.setFontSize(9);doc.setTextColor(0);
+        doc.text('HEADER LAYOUT', _MG+14, _MG+26);
+        doc.setFont('helvetica','normal');doc.setFontSize(6.5);doc.setTextColor(110);
+        doc.text(_lvl
+          ? 'Plan view. LVL headers \u2014 cut to each bay; no stock run applies.'
+          : 'Plan view. Every splice lands on a post. Two plies per eave wall \u2014 one inside the posts, one outside.',
+          _MG+14, _MG+38);
+
+        var HP=window.HeaderPlan, W=bw||0, L=bl||0;
+        var DT=_MG+62, DB=bandY-26;
+        var DL=_MG+78, DR=_PW-_MG-236;      // right margin carries the schedule
+        var k=Math.min((DR-DL)/Math.max(1,W), (DB-DT)/Math.max(1,L));
+        var ox=(DL+DR)/2-(W/2)*k, oy=(DT+DB)/2-(L/2)*k;
+        function X(ft){ return ox+ft*k; }
+        function Y(ft){ return oy+ft*k; }
+
+        // building outline, quiet
+        doc.setFillColor(255);doc.setDrawColor(150);doc.setLineWidth(0.7);
+        doc.rect(X(0),Y(0),W*k,L*k,'FD');
+
+        // gable walls -- no eave header on them, so they stay plain
+        doc.setDrawColor(120);doc.setLineWidth(1.2);
+        doc.line(X(0),Y(0),X(W),Y(0)); doc.line(X(0),Y(L),X(W),Y(L));
+
+        var tally={}, legend=[];
+        [{id:'left', x:0, out:-1},{id:'right', x:W, out:1}].forEach(function(E){
+          var raw=getWP(E.id)||[];
+          var sts=raw.map(function(p){ return +p.ft; })
+                     .filter(function(v){ return isFinite(v); }).sort(function(a,b){ return a-b; });
+          if (sts.length && sts[0] > 0.01) sts.unshift(0);
+          if (sts.length && sts[sts.length-1] < L-0.01) sts.push(L);
+          var wx=X(E.x);
+
+          // posts, small and open; a jamb is filled
+          raw.forEach(function(p){
+            var yy=Y(+p.ft), r=2.6;
+            doc.setDrawColor(0);doc.setLineWidth(0.5);
+            if(p.jamb){ doc.setFillColor(30); doc.rect(wx-r,yy-r,r*2,r*2,'F'); }
+            else      { doc.setFillColor(255); doc.rect(wx-r,yy-r,r*2,r*2,'FD'); }
+          });
+
+          if (_lvl || !HP) {
+            doc.setDrawColor(0);doc.setLineWidth(3.0);
+            doc.line(wx,Y(0),wx,Y(L));
+            doc.setFont('helvetica','normal');doc.setFontSize(6.4);doc.setTextColor(90);
+            doc.text('LVL cut to each bay', wx+E.out*9, Y(L/2), {angle:90});
+            return;
+          }
+
+          var run=HP.run(sts,[20,16,12,10]);
+          if(!run.length) return;
+
+          // THE HEADER RUN -- the heaviest ink on the sheet. A gap at each
+          // joint, so the boards read as separate pieces at a glance.
+          run.forEach(function(b){
+            var g=Math.min(3, (b.span*k)/8);
+            doc.setDrawColor(0);doc.setLineWidth(3.4);
+            doc.line(wx, Y(b.at)+ (b.at>0?g:0), wx, Y(b.to) - (b.to<L-0.001?g:0));
+            tally[b.len]=(tally[b.len]||0)+1;
+          });
+          // joint marks: a tick across the wall at each splice
+          run.forEach(function(b,i){
+            if(!i) return;
+            doc.setDrawColor(0);doc.setLineWidth(0.9);
+            doc.line(wx-6, Y(b.at), wx+6, Y(b.at));
+          });
+
+          // the run, dimensioned outboard -- stock length, not a measurement
+          var dx=wx+E.out*30;
+          doc.setDrawColor(0);doc.setLineWidth(0.6);
+          doc.line(dx, Y(0), dx, Y(L));
+          var marks=[0]; run.forEach(function(b){ marks.push(b.to); });
+          marks.forEach(function(v){ doc.setLineWidth(0.8); doc.line(dx-3, Y(v), dx+3, Y(v)); });
+          run.forEach(function(b){
+            var a2=Y(b.at), c2=Y(b.to), m=(a2+c2)/2;
+            var lab=b.len+"'";
+            doc.setFont('helvetica','bold');doc.setFontSize(8.5);doc.setTextColor(0);
+            var tw=doc.getTextWidth(lab);
+            doc.setFillColor(255); doc.rect(dx-6, m-tw/2-3, 12, tw+6, 'F');
+            doc.text(lab, dx+3, m+tw/2, {angle:90});
+            var cut=b.len-b.span;
+            if (cut > 1/24) {
+              doc.setFont('helvetica','normal');doc.setFontSize(5.4);doc.setTextColor(120);
+              doc.text('cut '+FX(cut*12), dx+E.out*11, m+doc.getTextWidth('cut '+FX(cut*12))/2, {angle:90});
+            }
+          });
+          // joint stations, in their own column outboard of the run. Nothing
+          // is printed on the building side of the wall.
+          doc.setFont('helvetica','normal');doc.setFontSize(6);doc.setTextColor(95);
+          marks.forEach(function(v,i){
+            if(i===0 || i===marks.length-1) return;
+            var t=FX(v*12), tw2=doc.getTextWidth(t);
+            doc.text(t, dx+E.out*16+2.2, Y(v)+tw2/2, {angle:90});
+          });
+
+          var nm=(typeof window.wallLabel==='function') ? window.wallLabel(E.id,'wall') : E.id;
+          legend.push({ nm:nm, run:run });
+        });
+
+        // openings, so the run can be read against the doors
+        (allDoors||[]).filter(function(d){ return (d.wall==='left'||d.wall==='right') && (+d.w>0); })
+          .forEach(function(d){
+            var wx=X(d.wall==='left'?0:W), o=(d.wall==='left')?-1:1;
+            var a3=Y(+d.offset||0), c3=Y((+d.offset||0)+(+d.w||0));
+            doc.setDrawColor(90);doc.setLineWidth(1.6);
+            doc.line(wx-o*7, a3, wx-o*7, c3);
+            doc.setFont('helvetica','normal');doc.setFontSize(5.8);doc.setTextColor(90);
+            var t=(d.size||((d.w||0)+'x'+(d.h||0)));
+            doc.text(t, wx-o*12, (a3+c3)/2+doc.getTextWidth(t)/2, {angle:90});
+          });
+
+        // Header schedule, in the margin the plan leaves empty rather than
+        // under the drawing where it read as part of the building.
+        if (!_lvl && legend.length) {
+          var sx=DR+46, sy=DT+6, SW=_PW-_MG-14-sx;
+          if (SW > 96) {
+            doc.setFont('helvetica','bold');doc.setFontSize(7.5);doc.setTextColor(0);
+            doc.text('HEADER SCHEDULE', sx, sy);
+            doc.setDrawColor(0);doc.setLineWidth(0.6);
+            doc.line(sx, sy+4, sx+SW, sy+4);
+            var ry=sy+16;
+            legend.forEach(function(g){
+              doc.setFont('helvetica','bold');doc.setFontSize(6.4);doc.setTextColor(0);
+              doc.text(g.nm.toUpperCase(), sx, ry); ry+=10;
+              doc.setFont('helvetica','normal');doc.setFontSize(6.6);doc.setTextColor(40);
+              g.run.forEach(function(b,i){
+                doc.text((i+1)+'.', sx+4, ry);
+                doc.text(b.len+"'", sx+22, ry);
+                // Plain words, not an arrow: jsPDF's standard fonts are WinAnsi
+                // and the glyph came through the encoder as stray punctuation.
+                doc.text(FX(b.at*12)+'  to  '+FX(b.to*12), sx+48, ry);
+                ry+=9;
+              });
+              ry+=5;
+            });
+            doc.setDrawColor(0);doc.setLineWidth(0.5);
+            doc.line(sx, ry-3, sx+SW, ry-3);
+            ry+=8;
+            doc.setFont('helvetica','bold');doc.setFontSize(6.4);doc.setTextColor(0);
+            doc.text('BOTH WALLS, BOTH PLIES', sx, ry); ry+=11;
+            doc.setFont('helvetica','bold');doc.setFontSize(9);doc.setTextColor(0);
+            Object.keys(tally).sort(function(a,b){ return b-a; }).forEach(function(l){
+              doc.text('(' + (tally[l]*2) + ')  ' + l + "'", sx+4, ry); ry+=12;
+            });
+          }
+        }
+
+        _titleBlock(bandY, sheet);
+      }
+
       function slabEdge(cx, topY, sc){
         // x: 0 = slab edge / outside face of girt, positive = into the building
         // y: 0 = top of slab.   frame: x -12..30, y -22..14
@@ -30735,10 +30911,15 @@ function generatePostLayout(quiet) {
         try { _onTop = ((document.getElementById('st_postsOnTop')||{}).value === 'Yes'); } catch(e){}
         var _woodTruss = String(truss||'').toLowerCase().indexOf('wood') >= 0;
         doc.addPage('letter','landscape'); trussSheet('S1.1');
+        // Header layout only exists on a wood-truss main. A steel main carries
+        // its load on the columns and buys no wood eave header, so the sheet
+        // would describe material that is not on the list.
+        var _hdrSheet = _woodTruss;
+        if (_hdrSheet) { doc.addPage('letter','landscape'); headerSheet('S1.2'); }
         doc.addPage('letter','landscape');
         if (_onTop) foundation('slab','F1'); else foundation('inground','F1');
         doc.addPage('letter','landscape'); section('D1', _woodTruss);
-        _plExtra = 3;
+        _plExtra = _hdrSheet ? 4 : 3;
     })();
 
     // The 3D and elevation pages that follow were laid out against a 30pt margin.
@@ -31540,7 +31721,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M385-1217';
+window.SAUCE_BUILD = 'M391-1217';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -41545,9 +41726,26 @@ window.SauceMaterials.getPostsForWall = function(wallId, Q, WALLS, allDoors) {
   }
   if (!posts.some(function(p) { return Math.abs(p.ft - wLen) < 0.01; }))
     posts.push({ ft: wLen, jamb: false, corner: true });
+  // How close a door edge has to be to a post before that post simply becomes
+  // the jamb. A 6x6 is 5 1/2" wide, so a separate jamb 4" from a line post
+  // cannot be built -- the door goes next to the structural post and that post
+  // carries the jamb. Feet. Alter it here, or set window.JAMB_SNAP_FT.
+  var JAMB_SNAP_FT = (window.JAMB_SNAP_FT != null) ? (+window.JAMB_SNAP_FT || 0) : 1.0;
   wd.forEach(function(d) {
     [d.offset||0, (d.offset||0)+d.w].forEach(function(e) {
       var existing = posts.find(function(p) { return Math.abs(p.ft - e) < 0.01; });
+      // Nothing on the station: take the nearest LINE post inside the snap
+      // window. Never merge onto another jamb -- two openings that close each
+      // keep their own post.
+      if (!existing && JAMB_SNAP_FT > 0) {
+        var _n = null, _nd = JAMB_SNAP_FT + 1e-9;
+        posts.forEach(function(p) {
+          if (p.jamb) return;
+          var _dd = Math.abs(p.ft - e);
+          if (_dd < _nd) { _nd = _dd; _n = p; }
+        });
+        existing = _n;
+      }
       if (existing) {
         // Upgrade existing post to jamb so it gets single-sided brackets
         existing.jamb = true;
@@ -42402,6 +42600,80 @@ window.SauceMaterials.calcPostBrackets = function(Q, WALLS, allDoors, shedCfgs, 
 // Side sheds: always 2x12
 // Fill wall length with longest standard lumber first (greedy)
 
+// ─────────────────────────────────────────────────────────────────────────────
+// HEADER LAYOUT
+// A header has to break on a post. Dividing the wall by the nominal spacing
+// gets that right only when every post sits on the nominal grid -- put a door
+// anywhere else and the splices land in mid-air. This lays a run against the
+// wall's REAL post stations, door jambs included, and returns the fewest boards
+// that do it, then the least waste among those. One source of truth: the
+// material list buys this run and the post layout sheet draws it.
+// ─────────────────────────────────────────────────────────────────────────────
+window.HeaderPlan = (function() {
+  var STOCK = [10, 12, 16, 20];
+
+  // stations: feet along the wall, 0 at the first corner. Returns an ordered
+  // list of boards: [{ at, to, span, len }].
+  function run(stations, stock) {
+    var ST = (stock && stock.length ? stock.slice() : STOCK.slice())
+               .sort(function(a, b){ return a - b; });
+    var MAX = ST[ST.length - 1];
+    var S = (stations || []).map(Number).filter(function(v){ return isFinite(v); })
+              .sort(function(a, b){ return a - b; });
+    // Two posts closer than an inch are one bearing point, not two choices.
+    var P = [];
+    S.forEach(function(v){ if (!P.length || v - P[P.length-1] > 1/12) P.push(v); });
+    if (P.length < 2) return [];
+
+    var best = [{ n:0, w:0, path:[] }];
+    for (var i = 1; i < P.length; i++) best[i] = null;
+    for (var i2 = 0; i2 < P.length; i2++) {
+      var cur = best[i2]; if (!cur) continue;
+      var a = P[i2];
+      for (var j = i2 + 1; j < P.length; j++) {
+        var span = P[j] - a;
+        if (span > MAX + 1e-6) break;          // sorted, so nothing further fits
+        var L = null;
+        for (var k = 0; k < ST.length; k++) { if (ST[k] >= span - 1e-6) { L = ST[k]; break; } }
+        if (L == null) break;
+        var n = cur.n + 1, w = cur.w + (L - span);
+        var old = best[j];
+        if (!old || n < old.n || (n === old.n && w < old.w - 1e-9)) {
+          best[j] = { n:n, w:w, path: cur.path.concat([{
+            at: Math.round(a*1000)/1000, to: Math.round(P[j]*1000)/1000,
+            span: Math.round(span*1000)/1000, len: L }]) };
+        }
+      }
+    }
+    var end = best[P.length - 1];
+    return end ? end.path : [];
+  }
+
+  // Same run, counted by stock length, for the material list.
+  function counts(stations, stock) {
+    var o = {};
+    run(stations, stock).forEach(function(b){ o[b.len] = (o[b.len] || 0) + 1; });
+    return o;
+  }
+
+  // The post stations on one wall of the main building, ends included.
+  function stationsFor(wallId, Q, WALLS, allDoors) {
+    var SM = window.SauceMaterials;
+    if (!SM || !SM.getPostsForWall) return null;
+    var wLen = (wallId === 'left' || wallId === 'right') ? (Q.l || 0) : (Q.w || 0);
+    var sts = (SM.getPostsForWall(wallId, Q, WALLS || [], allDoors || []) || [])
+                .map(function(p){ return +p.ft; })
+                .filter(function(v){ return isFinite(v); })
+                .sort(function(a, b){ return a - b; });
+    if (sts.length < 2) return null;
+    if (sts[0] > 0.01) sts.unshift(0);
+    if (sts[sts.length-1] < wLen - 0.01) sts.push(wLen);
+    return sts;
+  }
+
+  return { run:run, counts:counts, stationsFor:stationsFor, STOCK:STOCK };
+})();
+
 window.SauceMaterials.calcHeaders = function(Q, WALLS, allDoors, shedCfgs) {
   // Wood-framed sheds need wood shed headers. On a steel main, run only for those
   // sheds (main building headers are skipped below). On a wood main, run normally.
@@ -42494,7 +42766,18 @@ window.SauceMaterials.calcHeaders = function(Q, WALLS, allDoors, shedCfgs) {
       mbGroups[_k].qty += _bays * (window._lvlPly ? window._lvlPly() : 2);
       return;
     }
-    var pieces = fillWall(wLen, ePS);
+    // Lay the run against this wall's real posts so every splice lands on one.
+    // Falls back to the old bay fill only if the post schedule is unavailable.
+    var pieces = null;
+    try {
+      var _sts = window.HeaderPlan && window.HeaderPlan.stationsFor(wallId, Q, WALLS, allDoors);
+      if (_sts) {
+        var _p = window.HeaderPlan.counts(_sts, HEADER_LENGTHS);
+        var _n = 0; Object.keys(_p).forEach(function(k){ _n += _p[k]; });
+        if (_n > 0) pieces = _p;
+      }
+    } catch(e) { try { console.warn('header plan fell back to bay fill:', e); } catch(_) {} }
+    if (!pieces) pieces = fillWall(wLen, ePS);
     Object.keys(pieces).forEach(function(boardLen) {
       var qty = pieces[boardLen];
       var key = 'SYP212' + boardLen;
