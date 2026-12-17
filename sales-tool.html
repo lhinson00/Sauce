@@ -31467,7 +31467,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M376-1217';
+window.SAUCE_BUILD = 'M377-1217';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -50577,20 +50577,33 @@ window.SauceMaterials.calcMetalScrews = function(Q, WALLS, shedCfgs, sf) {
   // so the yard can see what the partitions cost on their own. Same rule and the
   // same SKU: linear feet of panel × 1.25 ÷ 100. The linear feet already count
   // every clad face, so a wall sheeted one side buys half the screws.
-  if (SM.calcDividerWalls) {
+  // On a stud-framed product the partitions are billed by the interior-wall
+  // builder and the divider builder is never consulted, so the screws are
+  // counted off the same panels. Counting them off calcDividerWalls there
+  // billed screws for metal that column had not bought.
+  (function() {
+    var pMetal = [], pLbl = 'Screws — Divider Wall Metal';
     try {
-      var dwMetal = (SM.calcDividerWalls(Q, WALLS, sf || {}) || [])
-        .filter(function(it) { return /Divider Wall Metal/.test(it.description || ''); });
-      var dwLF = linFt(dwMetal);
+      if (Q._studPartitions) {
+        pLbl = 'Screws — Interior Wall Metal';
+        if (SM.calcInteriorWallMaterials && SM.studInteriorWalls) {
+          pMetal = (SM.calcInteriorWallMaterials(Q, SM.studInteriorWalls(), window._levelConfigs || []) || [])
+            .filter(function(it) { return /Interior Wall Metal/.test(it.description || ''); });
+        }
+      } else if (SM.calcDividerWalls) {
+        pMetal = (SM.calcDividerWalls(Q, WALLS, sf || {}) || [])
+          .filter(function(it) { return /Divider Wall Metal/.test(it.description || ''); });
+      }
+      var dwLF = linFt(pMetal);
       if (dwLF > 0) results.push({
         category:    'Hardware',
-        description: 'Screws — Divider Wall Metal',
+        description: pLbl,
         sku:         wallSku,
         quantity:    boxes(dwLF),
         detail:      Math.round(dwLF) + ' ln ft × 1.25 ÷ 100'
       });
-    } catch(e) { try { console.warn('divider screws skipped:', e); } catch(_) {} }
-  }
+    } catch(e) { try { console.warn('partition screws skipped:', e); } catch(_) {} }
+  })();
 
   // Trim: always 2 boxes
   results.push({
@@ -52228,6 +52241,34 @@ window.SauceMaterials.calcLoftMaterials = function(Q, loftCfgs) {
   return items;
 };
 
+// Every interior partition in a stud-framed building, as stud-wall records.
+// A stud product never mixes framing: a partition inside one is stud framed
+// whatever it was drawn as, so a wall sitting in the divider list is taken at
+// its line and its cladding and materialled as studs here. Returns a new list
+// each call and never touches either stored list.
+window.SauceMaterials.studInteriorWalls = function() {
+  var out = (window._interiorWalls || []).slice();
+  var lvl = 0;
+  try { lvl = (window._levelConfigs || [])[0] ? window._levelConfigs[0].id : 0; } catch(e) {}
+  (window._dividerWalls || []).forEach(function(d) {
+    if (!d || d.disabled) return;
+    var g = window._dwSeg ? window._dwSeg(d) : null;
+    if (!g || !(g.len > 0.5)) return;
+    out.push({ id: 'dw' + d.id, x1:g.x1, y1:g.y1, x2:g.x2, y2:g.y2,
+               levelId: d.levelId || lvl, openings: [], drains: [],
+               door: false, bearing: false,
+               sides: (window._dwFaces ? window._dwFaces(d) : 2) });
+  });
+  // Numbered in the order you walk the building, the same way the Interior
+  // panel lists them, so "Wall 2" means the same wall in both places.
+  out.sort(function(a, b) {
+    var ay = Math.min(a.y1, a.y2), by = Math.min(b.y1, b.y2);
+    if (Math.abs(ay - by) > 0.01) return ay - by;
+    return Math.min(a.x1, a.x2) - Math.min(b.x1, b.x2);
+  });
+  return out;
+};
+
 window.SauceMaterials.calcInteriorWallMaterials = function(Q, walls, levels) {
   var items = [];
   if (!walls || !walls.length) return items;
@@ -52591,6 +52632,7 @@ window.SauceMaterials.calculate = function(forcedType) {
     // building has none set (otherwise the oh===0 guard drops soffit metal, F&J, bird box,
     // and PC2 gable trim). Mirrors the WoodOH minimum-overhang rule.
     var sfQ = Object.assign({}, Q, { truss: 'Wood', oh: (Q.oh > 0 ? Q.oh : 12), studSize: (document.getElementById('sf_studSize')||{}).value||'2x6' });
+    sfQ._studPartitions = true;   // partitions bill as studs, not as post dividers
     var sfShedCfgs = window._shedConfigs || [];
     // sf with stud flag — suppresses main building post brackets
     var sfSf = Object.assign({}, sf, { isStudFrame: true });
@@ -52746,8 +52788,11 @@ window.SauceMaterials.calculate = function(forcedType) {
     SM.calcCraneFee(sfQ, 'stud').forEach(function(item) { items.push(item); });
 
     // ── INTERIOR WALLS (stud frame) ──
+    // Both lists, billed as studs. A post-framed divider drawn on this job was
+    // billing nothing at all in this column; post and stud framing are never
+    // combined in one building, so here every partition is studs.
     if (typeof SM.calcInteriorWallMaterials === 'function') {
-      SM.calcInteriorWallMaterials(sfQ, window._interiorWalls||[], window._levelConfigs||[]).forEach(function(item) { items.push(item); });
+      SM.calcInteriorWallMaterials(sfQ, SM.studInteriorWalls(), window._levelConfigs||[]).forEach(function(item) { items.push(item); });
     }
 
     return { items: items, building: sfQ.w + "' x " + sfQ.l + "' x " + sfQ.h + "' (STUD FRAME)" };
@@ -52757,6 +52802,7 @@ window.SauceMaterials.calculate = function(forcedType) {
   // Same as stud frame but BB panels replace sidewall/gable/wainscot metal
   if (forcedType === 'metalBB') {
     var bbQ = Object.assign({}, Q, { truss: 'Wood', oh: Q.oh, frameType: 'stud' });
+    bbQ._studPartitions = true;   // same rule as stud frame — B&B is a stud wall
     var bbShedCfgs = window._shedConfigs || [];
     var bbSf = Object.assign({}, sf, { isStudFrame: true });
 
@@ -52856,7 +52902,14 @@ window.SauceMaterials.calculate = function(forcedType) {
     SM.calcCraneFee(bbQ, 'metalBB').forEach(function(item) { items.push(item); });
     items.push({ category:'Hardware', description:'Roofing Sealant', sku:'RS00', quantity:1, detail:'1 per quote' });
 
-    
+    // ── INTERIOR WALLS (Metal B&B) ──
+    // B&B is a stud wall, so partitions follow the stud rule. Billed before the
+    // SKU remap below, so interior wall panels and J-channel come out in B&B
+    // SKUs like the rest of this column.
+    if (typeof SM.calcInteriorWallMaterials === 'function') {
+      SM.calcInteriorWallMaterials(bbQ, SM.studInteriorWalls(), window._levelConfigs||[]).forEach(function(item) { items.push(item); });
+    }
+
     // Convert all standard trim SKUs to 26-gauge BB equivalents for Metal B&B
     // Exception: PC129PW10 (bird box) is always 29-gauge across all building types
     items.forEach(function(item) {
