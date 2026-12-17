@@ -31533,7 +31533,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M380-1217';
+window.SAUCE_BUILD = 'M381-1217';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -76213,6 +76213,96 @@ window.buildContractLines = function(typeKey) {
     var col = /BL/.test(p[0]) ? 'black ' : '';
     L.push('(' + wn[k] + ') ' + col + (sz ? sz + ' ' : '') + 'windows -- ' + p[1] + ' -- field located');
   });
+
+  // ── INTERIOR WALLS ────────────────────────────────────────────────────────
+  // Framing follows the build type this block is being written for, exactly as
+  // the material list bills it: on a stud product every partition is studs,
+  // whatever it was drawn as. Walls that read the same are grouped onto one
+  // line, and when they all run the width the resulting spaces are named --
+  // that is what the customer actually bought.
+  (function(){
+    var iw = [];
+    try { iw = (window.SauceInterior && window.SauceInterior.list()) || []; } catch(e) {}
+    if (!iw.length) return;
+
+    var _studBuild = (Q.frameType === 'stud');
+    var _eaveW = (walls || []).filter(function(w){ return w.id === 'left'; })[0];
+    var _dps   = (_eaveW && _eaveW.postSpacing) || Q.postSpacing || 10;
+    var _stud  = S.studSize || '2x6';
+    var _gEnd  = window.wallLabel('front', 'end').toLowerCase();
+
+    function _fr(w){ return (_studBuild || w.frame === 'stud') ? 'stud' : 'post'; }
+    function _cl(w){ return w.sides === 2 ? 'metal both sides'
+                        : w.sides === 1 ? 'metal one side'
+                        : 'framing only -- no metal'; }
+    function _len(v){
+      var f = Math.floor(v + 1e-9), i = Math.round((v - f) * 12);
+      if (i === 12) { f++; i = 0; }
+      return f + "'" + (i ? ' ' + i + '"' : '');
+    }
+
+    // Group identical walls so three matching partitions read as one line.
+    var groups = [], allAcross = true;
+    iw.forEach(function(w){
+      var g = w.seg;
+      var across = Math.abs(g.y1 - g.y2) < 0.01;
+      var along  = Math.abs(g.x1 - g.x2) < 0.01;
+      if (!across || Math.abs(g.len - (Q.w || 0)) > 0.26) allAcross = false;
+      var key = [Math.round(g.len * 12), _fr(w), _cl(w), across ? 'a' : along ? 'l' : 'd'].join('|');
+      var hit = null;
+      groups.forEach(function(x){ if (x.key === key) hit = x; });
+      if (!hit) { hit = { key:key, len:g.len, fr:_fr(w), cl:_cl(w),
+                          across:across, along:along, at:[] }; groups.push(hit); }
+      hit.at.push(across ? g.y1 : along ? g.x1 : null);
+    });
+
+    function _list(a){
+      if (a.length === 1) return a[0];
+      return a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1];
+    }
+
+    groups.forEach(function(gr){
+      var n = gr.at.length;
+      var b = ['(' + n + ') ' + _len(gr.len) + ' interior '
+               + (gr.fr === 'post' ? 'divider wall' : 'wall') + (n > 1 ? 's' : '')];
+      if (gr.fr === 'post') {
+        b.push((S.mbPostSize || '6x6') + ' posts');
+        b.push(_dps + "' O/C");
+      } else {
+        b.push(_stud + ' studs');
+        b.push('16" O/C');
+      }
+      b.push(gr.cl);
+      var where = gr.at.filter(function(v){ return v != null; }).sort(function(x,y){ return x-y; });
+      if (where.length) {
+        b.push('located ' + _list(where.map(_len))
+               + ' off the ' + (gr.across ? _gEnd : window.wallLabel('left','end').toLowerCase()));
+      }
+      L.push(b.join(' -- '));
+    });
+
+    // The spaces those walls make, when every one of them runs the full width.
+    if (allAcross) {
+      var cuts = [0];
+      iw.forEach(function(w){ cuts.push(w.seg.y1); });
+      cuts.push(Q.l || 0);
+      cuts.sort(function(a,b){ return a-b; });
+      var segs = [];
+      for (var i = 1; i < cuts.length; i++) {
+        var d = Math.round((cuts[i] - cuts[i-1]) * 12) / 12;
+        if (d > 0.5) segs.push(d);
+      }
+      if (segs.length > 1) {
+        var same = segs.every(function(d){ return Math.abs(d - segs[0]) < 0.02; });
+        var sq   = Math.round((Q.w || 0) * segs[0]);
+        L.push(same
+          ? 'Creating (' + segs.length + ') ' + (Q.w || 0) + 'x' + _len(segs[0]).replace(/'$/, '')
+            + ' spaces -- ' + sq + ' sq ft each'
+          : 'Creating (' + segs.length + ') spaces -- '
+            + _list(segs.map(function(d){ return (Q.w || 0) + 'x' + _len(d).replace(/'$/, ''); })));
+      }
+    }
+  })();
   }
 
   if (S.insulation && S.insulation !== 'None') {
