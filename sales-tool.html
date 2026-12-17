@@ -31467,7 +31467,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M375-1216';
+window.SAUCE_BUILD = 'M376-1217';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -51280,9 +51280,24 @@ window.SauceInterior = (function() {
 
   function postCount() { return (window._stallPosts || []).length; }
 
+  // Slide a whole wall without redrawing it. dx/dy are feet; the wall is kept
+  // inside the building, and atFt is carried along so the number on the card
+  // and the 3D model read the same station the blueprint shows.
+  function moveBy(k, dx, dy, bw, bl) {
+    var w = get(k); if (!w) return;
+    var g = w.seg, r = w.rec;
+    var loX = Math.min(g.x1, g.x2), hiX = Math.max(g.x1, g.x2);
+    var loY = Math.min(g.y1, g.y2), hiY = Math.max(g.y1, g.y2);
+    if (bw > 0) dx = Math.max(-loX, Math.min(bw - hiX, dx));
+    if (bl > 0) dy = Math.max(-loY, Math.min(bl - hiY, dy));
+    r.x1 = g.x1 + dx; r.x2 = g.x2 + dx;
+    r.y1 = g.y1 + dy; r.y2 = g.y2 + dy;
+    if (w.frame === 'post') r.atFt = Math.round(((r.y1 + r.y2) / 2) * 12) / 12;
+  }
+
   return { list:list, get:get, add:add, remove:remove, key:key, parse:parse,
            setFrame:setFrame, setMetal:setMetal, setPosts:setPosts,
-           postCount:postCount };
+           moveBy:moveBy, postCount:postCount };
 })();
 
 window.SauceMaterials.calcDividerWalls = function(Q, WALLS, sf) {
@@ -62921,6 +62936,11 @@ window.openFloorPlanModal = function(drawZoneLevelId, startTool) {
     return _SI().list().map(function(w) { var g = w.seg; g._w = w; return g; });
   }
   var _selectedStairIdx = -1;
+  // Sliding an existing divider. _dragOrigin holds the line as it was when the
+  // grab started, so every move is measured from there and 1-ft rounding never
+  // walks the wall off station.
+  var _dragWallKey = null, _dragGrabFt = null, _dragOrigin = null;
+  var _dragMoved = false, _suppressClick = false;
   var _draggingStair = false;
   var _dragStairOffsetX = 0, _dragStairOffsetY = 0;
   var selectedZoneId = -1;
@@ -62947,6 +62967,7 @@ window.openFloorPlanModal = function(drawZoneLevelId, startTool) {
   });
 
   var instEl = document.createElement('div');
+  instEl.id = 'fp_inst';
   instEl.style.cssText = 'font-size:10px;color:#64748b;flex:1;';
 
   // What a NEW wall is framed with. Also retargets the selected wall, so the
@@ -62985,11 +63006,19 @@ window.openFloorPlanModal = function(drawZoneLevelId, startTool) {
   _fpTools.forEach(function(el){ modeBar.appendChild(el); });
   panel.appendChild(modeBar);
 
+  // Restores the Wall-tool hint after a drag has been using the line for a
+  // live station readout.
+  function _setWallInst() {
+    if (drawState.tool !== 'wall') return;
+    instEl.textContent = _fpDivMode
+      ? 'Click start \u2192 click end to draw a divider  |  Drag a wall to move it  |  Click it to select, then set its metal'
+      : 'Click start \u2192 click end to draw wall on active level';
+  }
   function setTool(t) {
     drawState.tool=t; drawState.startFt=null; drawState.zonePt1=null; selectedIdx=-1; selectedZoneId=-1;
     var instMap = {
       wall: _fpDivMode
-            ? 'Click start \u2192 click end to draw a divider wall  |  Click a wall to select it, then set its metal'
+            ? 'Click start \u2192 click end to draw a divider  |  Drag a wall to move it  |  Click it to select, then set its metal'
             : 'Click start \u2192 click end to draw wall on active level',
       door:'Click a wall to add a door opening  |  Click an existing door to remove it',
       bearing:'Click a wall to toggle load-bearing (double top plate)',
@@ -63029,6 +63058,27 @@ window.openFloorPlanModal = function(drawZoneLevelId, startTool) {
   function ftToCanvas(fx,fy){ return {x:PAD+fx*scale, y:PAD+fy*scale}; }
   function canvasToFt(cx2,cy2){ return {x:Math.round((cx2-PAD)/scale/SNAP)*SNAP, y:Math.round((cy2-PAD)/scale/SNAP)*SNAP}; }
   function clampFt(p){ return {x:Math.max(0,Math.min(bw,p.x)), y:Math.max(0,Math.min(bl,p.y))}; }
+
+  // Where the exterior posts actually stand on a wall, read from the same
+  // schedule the material list and the 3D model use -- not a guess at spacing,
+  // so a wall with a door in it reports its jamb posts too.
+  function _postFts(wallId){
+    try {
+      var SMp = window.SauceMaterials;
+      if (!SMp || !SMp.getPostsForWall) return [];
+      return (SMp.getPostsForWall(wallId, Q, window._WALLS||[], window._allDoors||[])||[])
+             .map(function(pt){ return pt.ft; });
+    } catch(e) { return []; }
+  }
+  // Does a divider at this station land on a post in both walls it ties into?
+  // A wall across the building ties into the two eaves; one down the length
+  // ties into the two gable ends.
+  function _tiesOnPost(acrossAtY, alongAtX){
+    var near = function(arr, v){ return arr.some(function(f){ return Math.abs(f - v) < 0.26; }); };
+    if (acrossAtY != null) return near(_postFts('left'), acrossAtY) && near(_postFts('right'), acrossAtY);
+    if (alongAtX  != null) return near(_postFts('front'), alongAtX) && near(_postFts('back'), alongAtX);
+    return false;
+  }
 
   function getLevelColor(id) {
     var lv = (window._levelConfigs||[]).find(function(l){ return l.id===id; });
@@ -63300,6 +63350,50 @@ window.openFloorPlanModal = function(drawZoneLevelId, startTool) {
           (SMp.getPostsForWall('back',Q,_wallsP,_doorsP)||[]).forEach(function(pt){ _extDraw(pt.ft, bl); });
         }catch(e){}
       }
+
+      // ── GARAGE / BARN / DRUM DOORS on the exterior walls ──────────────────
+      // Drawn to width where they actually sit, so a divider can be dropped
+      // against the door layout instead of beside it. Offset is feet from the
+      // wall start, the same number the door card shows.
+      (window._allDoors||[]).forEach(function(d){
+        if (!d || !d.wall) return;
+        var w0 = +d.w || 0; if (!(w0 > 0)) return;
+        var o0 = +d.offset || 0;
+        var a, b, lx, ly, vert;
+        if (d.wall === 'left')       { a = ftToCanvas(0,  o0); b = ftToCanvas(0,  o0 + w0); vert = true;  lx = a.x + 17; ly = (a.y + b.y)/2; }
+        else if (d.wall === 'right') { a = ftToCanvas(bw, o0); b = ftToCanvas(bw, o0 + w0); vert = true;  lx = a.x - 17; ly = (a.y + b.y)/2; }
+        else if (d.wall === 'front') { a = ftToCanvas(o0, 0);  b = ftToCanvas(o0 + w0, 0);  vert = false; lx = (a.x+b.x)/2; ly = a.y + 15; }
+        else                         { a = ftToCanvas(o0, bl); b = ftToCanvas(o0 + w0, bl); vert = false; lx = (a.x+b.x)/2; ly = b.y - 15; }
+
+        // The opening itself: the wall line cut out, then the door laid in it.
+        // Pale, so it never reads as part of the brand-coloured building outline.
+        ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 11;
+        ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y); ctx.stroke();
+        ctx.strokeStyle = '#fde68a'; ctx.lineWidth = 5;
+        ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y); ctx.stroke();
+        // Jamb ticks at each edge, so the exact opening width reads off the grid.
+        ctx.lineWidth = 1.5;
+        [a,b].forEach(function(pt){
+          ctx.beginPath();
+          if (vert) { ctx.moveTo(pt.x-6, pt.y); ctx.lineTo(pt.x+6, pt.y); }
+          else      { ctx.moveTo(pt.x, pt.y-6); ctx.lineTo(pt.x, pt.y+6); }
+          ctx.stroke();
+        });
+
+        var lab = (d.sizeKey || (w0 + 'x' + (d.h||0))) + '  @ ' + (Math.round(o0*10)/10) + "'";
+        ctx.save();
+        ctx.translate(lx, ly);
+        if (vert) ctx.rotate(-Math.PI/2);
+        ctx.font = 'bold 9px Outfit,sans-serif';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        var tw2 = ctx.measureText(lab).width + 8;
+        ctx.fillStyle = 'rgba(15,23,42,.9)';
+        if (ctx.roundRect) { ctx.beginPath(); ctx.roundRect(-tw2/2, -7, tw2, 14, 3); ctx.fill(); }
+        else ctx.fillRect(-tw2/2, -7, tw2, 14);
+        ctx.fillStyle = '#fde68a';
+        ctx.fillText(lab, 0, 0);
+        ctx.restore();
+      });
       var _isPostTool = drawState.tool==='post';
       (window._stallPosts||[]).forEach(function(pp){
         var cp=ftToCanvas(pp.x,pp.y); var dim=(pp.size==='8x8')?8:6; var s2=Math.max(8,(dim/12)*scale);
@@ -63480,6 +63574,32 @@ window.openFloorPlanModal = function(drawZoneLevelId, startTool) {
   // Interaction
   var lastMouse=null;
   canvas.addEventListener('mousedown',function(e){
+    // Grab a divider and slide it. Only with the Wall tool up and no draw in
+    // progress, so click-start / click-end still draws a new one.
+    if (drawState.tool === 'wall' && _fpDivMode && !drawState.startFt) {
+      var r0=canvas.getBoundingClientRect(), sx0=canvas.width/r0.width, sy0=canvas.height/r0.height;
+      var mx0=(e.clientX-r0.left)*sx0, my0=(e.clientY-r0.top)*sy0;
+      var hitK=null, hitD=999;
+      _divSegs().forEach(function(g){
+        var a=ftToCanvas(g.x1,g.y1), b=ftToCanvas(g.x2,g.y2);
+        var ddx=b.x-a.x, ddy=b.y-a.y, l2=ddx*ddx+ddy*ddy; if(!l2) return;
+        var t=Math.max(0,Math.min(1,((mx0-a.x)*ddx+(my0-a.y)*ddy)/l2));
+        var qx=a.x+t*ddx-mx0, qy=a.y+t*ddy-my0, dd=Math.sqrt(qx*qx+qy*qy);
+        if(dd<hitD){ hitD=dd; hitK=g._w.k; }
+      });
+      if (hitK && hitD < 11) {
+        var w0=_SI().get(hitK);
+        if (w0) {
+          _dragWallKey=hitK; _dragMoved=false;
+          _dragGrabFt={ x:(mx0-PAD)/scale, y:(my0-PAD)/scale };
+          _dragOrigin={ x1:w0.seg.x1, y1:w0.seg.y1, x2:w0.seg.x2, y2:w0.seg.y2 };
+          _selKey=hitK; _syncDivMetalBtn();
+          canvas.style.cursor='grabbing';
+          redraw(lastMouse);
+          return;
+        }
+      }
+    }
     if (drawState.tool !== 'stair') return;
     var r=canvas.getBoundingClientRect(),sx=canvas.width/r.width,sy=canvas.height/r.height;
     var cx2=(e.clientX-r.left)*sx, cy2=(e.clientY-r.top)*sy;
@@ -63506,11 +63626,61 @@ window.openFloorPlanModal = function(drawZoneLevelId, startTool) {
 
   canvas.addEventListener('mouseup',function(){
     if(_draggingStair){ _draggingStair=false; scheduleBuild(); }
+    if(_dragWallKey){
+      canvas.style.cursor='crosshair';
+      if(_dragMoved){
+        try { renderInteriorList(); renderDividerWalls(); renderInteriorWalls(); } catch(e) {}
+        try { scheduleBuild(); updateStripFromLocalCalc(); } catch(e) {}
+      }
+      _suppressClick = _dragMoved;
+      _dragWallKey=null; _dragOrigin=null; _dragGrabFt=null;
+      _setWallInst();
+      redraw(lastMouse);
+    }
   });
 
   canvas.addEventListener('mousemove',function(e){
     var r=canvas.getBoundingClientRect(),sx=canvas.width/r.width,sy=canvas.height/r.height;
     lastMouse={x:(e.clientX-r.left)*sx,y:(e.clientY-r.top)*sy};
+    if(_dragWallKey && _dragOrigin){
+      var _fx=(lastMouse.x-PAD)/scale, _fy=(lastMouse.y-PAD)/scale;
+      var _rdx=_fx-_dragGrabFt.x, _rdy=_fy-_dragGrabFt.y;
+      var _acr = Math.abs(_dragOrigin.y1-_dragOrigin.y2) < 0.01;
+      var _aln = Math.abs(_dragOrigin.x1-_dragOrigin.x2) < 0.01;
+      if (_acr) _rdx=0;          // a wall drawn square to the building stays square
+      if (_aln) _rdy=0;
+      var _sdx=Math.round(_rdx/SNAP)*SNAP, _sdy=Math.round(_rdy/SNAP)*SNAP;
+      var _w1=_SI().get(_dragWallKey);
+      if(_w1){
+        _w1.rec.x1=_dragOrigin.x1; _w1.rec.y1=_dragOrigin.y1;
+        _w1.rec.x2=_dragOrigin.x2; _w1.rec.y2=_dragOrigin.y2;
+        _SI().moveBy(_dragWallKey, _sdx, _sdy, bw, bl);
+        if(_sdx||_sdy) _dragMoved=true;
+        var _g2=(_SI().get(_dragWallKey)||{}).seg;
+        if(_g2){
+          var _at = _acr ? _g2.y1 : _aln ? _g2.x1 : null;
+          if(_at==null) instEl.textContent='Sliding wall';
+          else instEl.textContent = 'At ' + (Math.round(_at*10)/10) + "'  \u2014  "
+            + (_tiesOnPost(_acr?_at:null, _aln?_at:null)
+               ? 'lands on an existing post'
+               : 'no post at this station \u2014 the list buys one at each end');
+        }
+      }
+      redraw(lastMouse);
+      return;
+    }
+    // Hover cue: a wall under the pointer can be grabbed.
+    if(drawState.tool==='wall' && _fpDivMode && !drawState.startFt){
+      var _hd=999;
+      _divSegs().forEach(function(g){
+        var a=ftToCanvas(g.x1,g.y1), b=ftToCanvas(g.x2,g.y2);
+        var ddx=b.x-a.x, ddy=b.y-a.y, l2=ddx*ddx+ddy*ddy; if(!l2) return;
+        var t=Math.max(0,Math.min(1,((lastMouse.x-a.x)*ddx+(lastMouse.y-a.y)*ddy)/l2));
+        var qx=a.x+t*ddx-lastMouse.x, qy=a.y+t*ddy-lastMouse.y, dd=Math.sqrt(qx*qx+qy*qy);
+        if(dd<_hd) _hd=dd;
+      });
+      canvas.style.cursor = (_hd<11) ? 'grab' : 'crosshair';
+    }
     if(_draggingStair && _selectedStairIdx>=0 && (window._stairObjects||[]).length>_selectedStairIdx){
       var ft2=canvasToFt(lastMouse.x,lastMouse.y);
       var st2=window._stairObjects[_selectedStairIdx];
@@ -63522,6 +63692,7 @@ window.openFloorPlanModal = function(drawZoneLevelId, startTool) {
   canvas.addEventListener('mouseleave',function(){lastMouse=null;redraw(null);});
 
   canvas.addEventListener('click',function(e){
+    if(_suppressClick){ _suppressClick=false; return; }   // that click was a drag
     var r=canvas.getBoundingClientRect(),sx=canvas.width/r.width,sy=canvas.height/r.height;
     var cx2=(e.clientX-r.left)*sx, cy2=(e.clientY-r.top)*sy;
     var ft=clampFt(canvasToFt(cx2,cy2));
