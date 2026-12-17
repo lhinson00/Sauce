@@ -8623,6 +8623,52 @@ window._spMark = function(grp, from, part, unit){
 
 // Posts were drawn at a flat 9" whatever was sold. These are the dressed sizes
 // a post actually measures, so a 6x6 reads 5 1/2" and an 8x8 reads 7 1/4".
+// ── STEEL TRUSS HEADROOM ─────────────────────────────────────────────────────
+// What a garage door actually has to fit under in a steel truss building.
+// The inner chord hangs below the top chord by the frame depth measured
+// PERPENDICULAR to the slope, so the vertical drop at the heel is
+// depth x cos(roof angle) -- NOT the full 18" -- and the angle iron adds half
+// its own section below the chord centreline. Inboard of the heel the chord
+// climbs at the roof pitch, which is why a door centred on a gable end has
+// more room than one at a corner.
+// The truss is drawn from these same numbers, so the steel and the dimension
+// cannot drift apart. Alter them here.
+window.STEEL_TRUSS = window.STEEL_TRUSS || {
+  depthFt:    1.5,    // 18" frame depth, perpendicular to the top chord
+  chordFt:    0.25,   // ~3" angle iron
+  headroomFt: 22/12   // 1'-10" track radius clearance needed above the door
+};
+
+// Clear height in feet under the truss, at a point `inFt` feet inboard of the
+// nearest eave. inFt 0 = right at the eave wall, which is the worst case.
+window.steelClearAt = function(Q, inFt) {
+  Q = Q || {};
+  var T  = window.STEEL_TRUSS;
+  var hw = (+Q.w || 0) / 2;
+  var slope = (+Q.pitch || 0) / 12;
+  var rise  = hw * slope;
+  var cl = Math.sqrt(hw*hw + rise*rise);
+  if (!(cl > 0)) return (+Q.h || 0);
+  var dropY  = (hw   / cl) * T.depthFt;   // vertical drop from top chord to inner chord
+  var heelIn = (rise / cl) * T.depthFt;   // how far inboard the inner chord starts
+  var y = (+Q.h || 0) - dropY - T.chordFt / 2;
+  return y + Math.max(0, (+inFt || 0) - heelIn) * slope;
+};
+
+// Tallest door that still leaves the track its radius.
+window.steelMaxDoor = function(Q, inFt) {
+  return window.steelClearAt(Q, inFt) - (window.STEEL_TRUSS.headroomFt || 0);
+};
+
+// How far inboard of the nearest eave a door's worst jamb sits. A door in an
+// eave wall is at the eave; one in a gable end is measured across the width.
+window.steelDoorInFt = function(Q, d) {
+  if (!d) return 0;
+  if (d.wall === 'left' || d.wall === 'right') return 0;
+  var W = +Q.w || 0, a = +d.offset || 0, b = a + (+d.w || 0);
+  return Math.min(Math.min(a, W - a), Math.min(b, W - b));
+};
+
 window.POST_NOMINAL_IN = { 2:1.5, 3:2.5, 4:3.5, 6:5.5, 8:7.25, 10:9.25, 12:11.25 };
 window._postSecFt = function(size){
   var m = String(size || '6x6').match(/(\d+)/);
@@ -21013,6 +21059,71 @@ function applyVoiceQuote(parsed, overlay) {
         grps.dims.add(mkExtLine([[sw/2, 0, sl/2], [swX, 0, swZ]]));
         grps.dims.add(mkExtLine([[sw/2, sh, sl/2], [swX, sh, swZ]]));
 
+        // === CLEAR HEIGHT UNDER A STEEL TRUSS, AT THE GARAGE DOORS ===========
+        // On a steel truss the door does not get the eave height. The inner
+        // chord hangs below the top chord and the track still needs its radius
+        // above the door, so this dimension is what actually decides how tall a
+        // door can go. One per wall that carries a door -- the clear height is
+        // the same the length of an eave wall, and on a gable end the worst
+        // jamb governs. Only drawn on a steel truss; a wood truss has a flat
+        // bottom chord at the eave and no heel to duck.
+        // isSteel is scoped to the truss builder further down, so ask Q here.
+        if ((Q.truss === 'Steel') && typeof window.steelClearAt === 'function') {
+          var _hdWalls = {};
+          (window._allDoors || []).forEach(function(d) {
+            if (!d || !d.wall || !(+d.w > 0)) return;
+            if (d.type === 'walk') return;
+            var inFt = window.steelDoorInFt(Q, d);
+            var cur  = _hdWalls[d.wall];
+            if (!cur || inFt < cur.inFt) _hdWalls[d.wall] = { inFt: inFt, d: d };
+          });
+          // Rounds to the nearest inch. A MAXIMUM is floored instead -- rounding
+          // 14'-11 1/2" up to 15' on this label would sell a door that does not
+          // fit.
+          function _ftIn3(v, floorIt) {
+            var f = Math.floor(v + 1e-6);
+            var i = floorIt ? Math.floor((v - f) * 12 + 1e-6) : Math.round((v - f) * 12);
+            if (i === 12) { f += 1; i = 0; }
+            return f + "'" + (i ? '-' + i + '"' : '');
+          }
+          Object.keys(_hdWalls).forEach(function(wid) {
+            var rec = _hdWalls[wid], d = rec.d;
+            var clr = window.steelClearAt(Q, rec.inFt);
+            var mx  = window.steelMaxDoor(Q, rec.inFt);
+            if (!(clr > 0)) return;
+            var cY = clr * Sc, mY = Math.max(0, mx) * Sc;
+            // Stand the dimension just off the jamb it belongs to.
+            var a = (+d.offset || 0), b = a + (+d.w || 0);
+            var jamb = (rec.inFt > 0 && (Math.min(a, (Q.w||0)-a) <= Math.min(b, (Q.w||0)-b))) ? a : b;
+            var px, pz, lx, lz;
+            if (wid === 'left' || wid === 'right') {
+              var sx = (wid === 'left') ? -1 : 1;
+              px = sx * (sw/2 + ohE + .55);
+              pz = (-(Q.l||0)/2 + ((+d.offset||0) + (+d.w||0)/2)) * Sc;
+              lx = px + sx * .70; lz = pz;
+            } else {
+              var sz2 = (wid === 'front') ? -1 : 1;
+              px = (-(Q.w||0)/2 + jamb) * Sc;
+              pz = sz2 * (sl/2 + ohG + .55);
+              lx = px; lz = pz + sz2 * .70;
+            }
+            // Clear height to the underside of the steel.
+            grps.dims.add(mkDimLine([[px, 0, pz], [px, cY, pz]]));
+            grps.dims.add(mkTick([px, 0, pz], 'y', .12));
+            grps.dims.add(mkTick([px, cY, pz], 'y', .12));
+            var l1 = mkDL(_ftIn3(clr), .95);
+            l1.position.set(lx, cY * .60, lz); grps.dims.add(l1);
+            // What that leaves for a door once the track has its radius. The
+            // long string needs a wider plane for the same cap height, so it
+            // takes its own size rather than the dimension size.
+            if (mY > 0) {
+              grps.dims.add(mkTick([px, mY, pz], 'y', .20));
+              var l2 = mkDL('MAX DOOR ' + _ftIn3(mx, true), .62);
+              l2.position.set(lx, cY * .60 - .26, lz); grps.dims.add(l2);
+            }
+          });
+        }
+
         // === PEAK / HIGH-EAVE HEIGHT — vertical label ===
         const pkZ = -sl / 2 - ohG - dO * .8;
         if (isSingleSlope) {
@@ -24659,13 +24770,15 @@ function applyVoiceQuote(parsed, overlay) {
 
             if (isSteel) {
               // ── STEEL TRUSS: thin angle iron members, 18" frame depth, webs fully visible ──
-              const realTrussDepth = 1.5 * Sc; // 18" real depth — this is the frame height
+              // Same numbers the headroom dimension reads. See window.STEEL_TRUSS.
+              const _ST = window.STEEL_TRUSS || { depthFt:1.5, chordFt:0.25 };
+              const realTrussDepth = _ST.depthFt * Sc; // 18" frame depth
               const chordLen = Math.sqrt(hw*hw+(pkH-eH)*(pkH-eH));
               const nX = (pkH-eH)/chordLen * realTrussDepth;
               const nY = -(hw/chordLen)     * realTrussDepth;
               const panels   = 6;
               const panelW   = hw / panels;
-              const chordSz  = 0.025; // ~3" angle iron
+              const chordSz  = _ST.chordFt * Sc; // ~3" angle iron
               const webSz    = 0.018;
               const mS = new THREE.MeshLambertMaterial({color:0x2a2a2a});
 
@@ -31721,7 +31834,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M391-1217';
+window.SAUCE_BUILD = 'M393-1217';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
