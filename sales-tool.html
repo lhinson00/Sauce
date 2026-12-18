@@ -8669,6 +8669,17 @@ window.steelDoorInFt = function(Q, d) {
   return Math.min(Math.min(a, W - a), Math.min(b, W - b));
 };
 
+// ── LONG RUN PANEL ALLOWANCE ────────────────────────────────────────────────
+// Past this building length the end laps eat enough coverage that the run comes
+// up short of what length-divided-by-panel-width says. One extra panel per eave
+// wall and one per roof side covers it. Change the trigger or the count here.
+window.LONG_RUN = window.LONG_RUN || { overFt: 96, extraPanels: 1 };
+window._longRunExtra = function(Q) {
+  var L = +((Q || {}).l) || 0;
+  var R = window.LONG_RUN || {};
+  return (L > (R.overFt || 96)) ? (R.extraPanels || 0) : 0;
+};
+
 window.POST_NOMINAL_IN = { 2:1.5, 3:2.5, 4:3.5, 6:5.5, 8:7.25, 10:9.25, 12:11.25 };
 window._postSecFt = function(size){
   var m = String(size || '6x6').match(/(\d+)/);
@@ -31834,7 +31845,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M394-1218';
+window.SAUCE_BUILD = 'M395-1218';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -46790,7 +46801,8 @@ window.SauceMaterials.calcRoofMetal = function(Q, shedCfgs) {
     var frontSeatFt = 0.917;
     var panelLen = slant + backOHSlant + frontSeatFt;
     panelLen = Math.ceil(panelLen * 12) / 12; // round up to nearest foot-inch
-    var numPanels = Math.floor(Q.l / 3); // main panels: floor(L/3)
+    var numPanels = Math.floor(Q.l / 3) // main panels: floor(L/3)
+                  + (window._longRunExtra ? window._longRunExtra(Q) : 0); // long run: one slope, one extra
     // Snoot panels: 1 per truss = floor(L/spacing)+1
     var _ssEavePS2 = (function(){ var w=(window._WALLS||[]).find(function(x){return x.id==='left';}); return w?(w.postSpacing||Q.postSpacing||10):(Q.postSpacing||10); })();
     var numSnootPanels = Math.floor(Q.l / _ssEavePS2) + 1;
@@ -46854,6 +46866,11 @@ window.SauceMaterials.calcRoofMetal = function(Q, shedCfgs) {
         if (_mRun > 0) panelsPerRun += Math.ceil(_mRun / 3);
       }
     }
+
+    // One more panel per roof side past the long-run length. panelsPerRun is
+    // per side everywhere below -- the combined branch multiplies it by two --
+    // so bumping it here gives exactly one extra on each slope.
+    panelsPerRun += (window._longRunExtra ? window._longRunExtra(Q) : 0);
 
     if (Q.truss === 'Steel') {
       // Steel: check each eave side independently — only the side with a no-drop lean-to gets +1'
@@ -47111,6 +47128,10 @@ window.SauceMaterials.calcSidewallMetal = function(Q, WALLS, shedCfgs) {
     var _runLen = Math.max(0, Q.l - _openLen);
     if (_runLen <= 0) return;
     var _wallSku = wallSku(wallCfg);
+    // One more panel on a long eave wall. On a stepped wall it goes on at the
+    // base wall height so it groups with the main run rather than landing in an
+    // arbitrary section.
+    var _lrx = (window._longRunExtra ? window._longRunExtra(Q) : 0);
     if (_hsOnSW && _openLen <= 0 && !(wallCfg && wallCfg.encl === 'partial')) {
       // Stepped: split eave-wall metal by section. Every non-partial height branch is
       // (Q.h + const - wainscotAdj), so per-section height = wallHeight + (sec.h - Q.h). Exact.
@@ -47118,8 +47139,9 @@ window.SauceMaterials.calcSidewallMetal = function(Q, WALLS, shedCfgs) {
         var _secH = wallHeight + (_sec.h - Q.h);
         if (_secH > 0 && _sec.len > 0) add(_secH, Math.ceil(_sec.len / 3), _wallSku);
       });
+      if (_lrx) add(wallHeight, _lrx, _wallSku);
     } else {
-      add(wallHeight, Math.ceil(_runLen / 3), _wallSku);
+      add(wallHeight, Math.ceil(_runLen / 3) + _lrx, _wallSku);
     }
   }); // end if (!shedOnlyMode) forEach
 
