@@ -31845,7 +31845,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M395-1218';
+window.SAUCE_BUILD = 'M396-1221';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -44090,6 +44090,54 @@ window.SauceMaterials.getBarjoistPostReduction = function(Q) {
   }, 0);
 };
 
+// ── STEEL SHED TRUSS SKUs ───────────────────────────────────────────────────
+// The SKU carries four things, not one: width, truss spacing, post size and
+// pitch. It was looked up on width alone, so a shed switched to 8x8 posts or
+// 1/12 pitch still ordered the 6x6 2/12 part number.
+//
+//   TSST + width + [spacing, 30' only] + post (66|88) + pitch (1|2) [+ NOOH]
+//   TSST24881    = 24', 8x8, 1/12
+//   TSST3012882  = 30' at 12' O/C, 8x8, 2/12
+//
+// Widths 10-28 carry no spacing digits; 30' does, at 10' or 12'. Read off the
+// price book, not assumed -- 36' has no part number at all and 40' has only
+// one, so both fall back to the flat map below.
+window.STEEL_SHED_TRUSS = window.STEEL_SHED_TRUSS || {
+  plain:   [10,12,14,16,18,20,22,24,26,28],   // SKU carries no spacing
+  spaced:  { 30: [10,12] },                   // width -> spacings the catalogue offers
+  posts:   { '6x6':'66', '8x8':'88' },
+  noOhWidths: [12,14,16,20,24],               // no-overhang variants: 6x6 only
+  noOhExceptions: { 'TSST16661NOOH': 'TSST1612NOOH' }   // one catalogue irregularity
+};
+
+// Compose one shed truss SKU. Returns null when the combination is not one the
+// catalogue carries, so the caller falls back instead of ordering a part number
+// that does not exist.
+window.shedTrussSku = function(widthFt, spacingFt, postSize, pitch, noOH) {
+  var T = window.STEEL_SHED_TRUSS;
+  var w = Math.round(+widthFt || 0);
+  var p = T.posts[String(postSize || '6x6').toLowerCase()] || '66';
+  var k = (Math.round(+pitch) === 1) ? 1 : 2;
+  var sku = null;
+  if (T.plain.indexOf(w) > -1) {
+    sku = 'TSST' + w + p + k;
+  } else if (T.spaced[w]) {
+    var opts = T.spaced[w], sp = Math.round(+spacingFt || 0);
+    if (opts.indexOf(sp) < 0) {
+      sp = opts.reduce(function(best, o){
+        return Math.abs(o - sp) < Math.abs(best - sp) ? o : best;
+      }, opts[0]);
+    }
+    sku = 'TSST' + w + sp + p + k;
+  }
+  if (!sku) return null;
+  if (noOH && p === '66' && T.noOhWidths.indexOf(w) > -1) {
+    var n = sku + 'NOOH';
+    sku = T.noOhExceptions[n] || n;
+  }
+  return sku;
+};
+
 window.STEEL_SHED_TRUSS_NOOH = window.STEEL_SHED_TRUSS_NOOH || {
   12: 'TSST12662NOOH',
   14: 'TSST14662NOOH',
@@ -44165,9 +44213,19 @@ window.SauceMaterials.calcSteelShedTrusses = function(Q, WALLS, shedCfgs) {
       return; // skip lean-to/wrap logic
     }
 
-    var sku = skuMap[sc.w];
-    if (!sku) return;
-    if (_noOH) sku = (window.STEEL_SHED_TRUSS_NOOH || {})[sc.w] || sku;
+    // Compose from width + spacing + post size + pitch. Only when the catalogue
+    // has no such combination (36', 40') does the flat width map get used.
+    var _ssPostSz = (sc.w >= 40) ? '8x8'
+                  : ((document.getElementById('st_ssPostSize')||{}).value || '6x6');
+    var _ltPitch  = (sc.ltPitch != null) ? parseFloat(sc.ltPitch) : 2;
+    var sku = window.shedTrussSku
+            ? window.shedTrussSku(sc.w, spacing, _ssPostSz, _ltPitch, _noOH)
+            : null;
+    if (!sku) {
+      sku = skuMap[sc.w];
+      if (!sku) return;
+      if (_noOH) sku = (window.STEEL_SHED_TRUSS_NOOH || {})[sc.w] || sku;
+    }
 
     var isEave = (sc.wall === 'left' || sc.wall === 'right');
 
