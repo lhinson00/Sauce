@@ -14617,62 +14617,6 @@ function renderInteriorWalls() {
       })();
       return;
     }
-    // ── Supabase first ────────────────────────────────────────────────────
-    // Quotes are saved to the Supabase `quotes` table. The Apps Script path
-    // below predates that and only has quotes older than 2026-11-10, so a link
-    // to a recent quote found nothing -- and the getToken() bail underneath
-    // returns silently, so the page just sat there looking like the link was
-    // dead. loadQuoteById lives in a later script block than this handler, so
-    // wait for it to exist rather than assuming it is defined.
-    // ?gas=1 skips this and goes straight to the Apps Script.
-    if (!isCustDesign && !params.get('gas')) {
-      (function() {
-        var _t0 = Date.now();
-        // Say so on the page. The Apps Script path below returns silently when
-        // it has no token, so without this a miss looked like a dead link and
-        // a default building.
-        function _qlFail(msg) {
-          try {
-            var el = document.createElement('div');
-            el.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:99999;padding:9px 16px;'
-              + 'background:rgba(239,68,68,.95);color:#fff;font:600 12px Outfit,sans-serif;'
-              + 'display:flex;align-items:center;gap:12px;';
-            el.innerHTML = '<span>Could not open quote <strong>' + quoteId + '</strong> \u2014 ' + msg + '</span>'
-              + '<a href="' + (typeof toolBaseUrl === 'function' ? toolBaseUrl() : '?') + '" '
-              + 'style="margin-left:auto;color:#fff;opacity:.85;font-size:11px;">Start fresh</a>';
-            document.body.prepend(el);
-          } catch(e) {}
-          try { triggerBuild(); } catch(e) {}
-        }
-        function _toGas(why) {
-          console.warn('[QuoteLoad] ' + why + ' -- falling back to Apps Script');
-          // Only worth a reload if the Apps Script path can actually run.
-          var tok = '';
-          try { tok = (typeof getToken === 'function') ? (getToken() || '') : ''; } catch(e) { tok = ''; }
-          if (!tok) { _qlFail('it is not in the database and there is no session for the older store.'); return; }
-          try {
-            var u = new URL(location.href);
-            u.searchParams.set('gas', '1');
-            location.replace(u.href);
-          } catch(e) { _qlFail('could not switch to the older store.'); }
-        }
-        (function poll() {
-          if (typeof window.loadQuoteById === 'function') {
-            window.loadQuoteById(quoteId)
-              .then(function() {
-                console.log('[QuoteLoad] ' + quoteId + ' loaded from Supabase');
-                try { setTimeout(function(){ window.captureChangeBaseline('quote'); }, 1500); } catch(e) {}
-              })
-              .catch(function(err) { _toGas('Supabase: ' + ((err && err.message) || 'failed')); });
-            return;
-          }
-          if (Date.now() - _t0 > 8000) { _toGas('loadQuoteById never appeared'); return; }
-          setTimeout(poll, 120);
-        })();
-      })();
-      return;
-    }
-
     var _earlyToken = '';
     try { _earlyToken = isCustDesign ? '' : getToken(); } catch(e) { return; } // not ready yet — CRM loader handles it
     fetch(window.SAUCE_ENDPOINTS.gas, {
@@ -32223,7 +32167,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M405-1221';
+window.SAUCE_BUILD = 'M406-1221';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -80415,15 +80359,44 @@ document.addEventListener('DOMContentLoaded', function(){ populateColorDropdowns
   var _su = window.SAUCE_ENDPOINTS.supabaseUrl;
   var _sk = 'sb_publishable_JFnksTNbexbFQ0LZtC3Olg_Tf2baKx4';
 
+  // The quotes table has row level security and every policy is scoped to the
+  // `authenticated` role, so a request carrying the publishable key is `anon`
+  // and comes back 200 with ZERO rows -- never an error. This loader sent the
+  // publishable key, so a ?quote= link always logged "Quote not found" and the
+  // page sat on a default building. Wait for the real session and send that.
+  function _sess() {
+    var s = window._sbSession;
+    if (s && s.access_token) return s;
+    try {
+      var raw = sessionStorage.getItem('sauce_session') || localStorage.getItem('sauce_session');
+      if (raw) { var p = JSON.parse(raw); if (p && p.access_token) return p; }
+    } catch(e) {}
+    return null;
+  }
+
+  function _withSession(cb, waitedMs) {
+    var s = _sess();
+    if (s) return cb(s);
+    var waited = waitedMs || 0;
+    if (waited > 12000) { console.warn('[CRM] no session after 12s -- cannot read quote ' + _qid); return cb(null); }
+    setTimeout(function(){ _withSession(cb, waited + 150); }, 150);
+  }
+
   function _doLoad() {
     console.log('[CRM] Loading quote in salesman mode:', _qid);
+    _withSession(function(sess) {
+    var _tok = (sess && sess.access_token) ? sess.access_token : _sk;
     fetch(_su + '/rest/v1/quotes?id=eq.' + encodeURIComponent(_qid)
       + '&select=config_encoded,form_fields,pricing_results,name,phone,email,city,snapshot', {
-      headers: { 'apikey': _sk, 'Authorization': 'Bearer ' + _sk }
+      headers: { 'apikey': _sk, 'Authorization': 'Bearer ' + _tok }
     })
     .then(function(r) { return r.json(); })
     .then(function(rows) {
-      if (!rows || !rows[0]) { console.warn('[CRM] Quote not found:', _qid); return; }
+      if (!rows || !rows[0]) {
+        console.warn('[CRM] Quote not found:', _qid, sess ? '(signed in)' : '(NOT signed in -- row level security returns nothing)');
+        _crmFail(sess ? 'it is not in the database.' : 'you are not signed in on this page.');
+        return;
+      }
       var row  = rows[0];
       var snap = row.snapshot || {};
       if (!row.config_encoded) { console.warn('[CRM] No config_encoded'); return; }
@@ -80443,7 +80416,26 @@ document.addEventListener('DOMContentLoaded', function(){ populateColorDropdowns
         }, 800);
       }).catch(function(e){ console.warn('[CRM] Decode error:', e); });
     })
-    .catch(function(e){ console.warn('[CRM] Fetch error:', e); });
+    .catch(function(e){ console.warn('[CRM] Fetch error:', e); _crmFail((e && e.message) || 'the request failed.'); });
+    });
+  }
+
+  // Say so on the page. Every failure here used to be a console warning, so a
+  // link that did not work looked identical to one that had not been clicked.
+  function _crmFail(why) {
+    if (document.getElementById('crmQuoteFail')) return;
+    try {
+      var el = document.createElement('div');
+      el.id = 'crmQuoteFail';
+      el.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:99999;padding:9px 16px;'
+        + 'background:rgba(239,68,68,.95);color:#fff;font:600 12px Outfit,sans-serif;'
+        + 'display:flex;align-items:center;gap:12px;';
+      el.innerHTML = '<span>Could not open quote <strong>' + _qid + '</strong> \u2014 ' + why + '</span>'
+        + '<button onclick="this.parentNode.remove()" style="margin-left:auto;background:none;'
+        + 'border:1px solid rgba(255,255,255,.6);color:#fff;border-radius:4px;padding:3px 10px;'
+        + 'cursor:pointer;font:600 11px Outfit,sans-serif;">Dismiss</button>';
+      document.body.prepend(el);
+    } catch(e) {}
   }
 
   // Fire as soon as auth restores — no polling delay
