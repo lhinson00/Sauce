@@ -2796,7 +2796,7 @@ body.customer-mode #stab_specs { display: block !important; }
         <button id="vpPostToggle"     onclick="vpTogglePosts()"    style="border:1px solid rgba(var(--gold-rgb),.5);color:var(--gold);">Posts</button>
         <button id="vpInteriorToggle" onclick="vpToggleInterior()" style="border:1px solid rgba(var(--gold-rgb),.5);color:var(--gold);">Interior</button>
       </div>
-      <div id="vpUtilityCol" style="position:absolute;top:10px;right:14px;z-index:20;display:flex;flex-direction:column;gap:6px;align-items:stretch;width:110px;">
+      <div id="vpUtilityCol" style="position:absolute;top:10px;right:14px;bottom:10px;z-index:20;display:flex;flex-direction:column;gap:6px;align-items:stretch;width:110px;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;">
         <button id="vpDimToggle"   onclick="vpToggleDims()"                                    style="padding:6px 10px;background:rgba(40,40,55,.92);border:1px solid rgba(var(--gold-rgb),.5);border-radius:8px;color:var(--gold);font-size:11px;font-weight:700;font-family:'Outfit',sans-serif;cursor:pointer;text-align:center;">Hide Dims</button>
         <button id="vpLoadBtn"     onclick="openLoadDesignModal()"                             style="padding:6px 10px;background:rgba(40,40,55,.92);border:1px solid rgba(var(--gold-rgb),.5);border-radius:8px;color:var(--gold);font-size:11px;font-weight:700;font-family:'Outfit',sans-serif;cursor:pointer;text-align:center;">Load Quote</button>
         <button id="vpNewQuoteBtn" onclick="newQuoteSameCustomer()" title="Start a fresh building for the same customer — keeps their contact info, resets everything else. Your saved quote is not changed." style="padding:6px 10px;background:rgba(40,40,55,.92);border:1px solid rgba(var(--gold-rgb),.5);border-radius:8px;color:var(--gold);font-size:11px;font-weight:700;font-family:'Outfit',sans-serif;cursor:pointer;text-align:center;">New Quote</button>
@@ -2814,8 +2814,17 @@ body.customer-mode #stab_specs { display: block !important; }
         <button id="vpPromoBtn" onclick="openPromoModal()" style="display:none;padding:6px 10px;background:rgba(40,40,55,.92);border:1px solid rgba(var(--gold-rgb),.5);border-radius:8px;color:var(--gold);font-size:11px;font-weight:700;font-family:'Outfit',sans-serif;cursor:pointer;text-align:center;">Promos</button>
         <button id="vpChangeOrderBtn" onclick="openChangeOrder()" title="Building Change Order Form - fill it in and save a PDF to email" style="padding:6px 10px;background:rgba(40,40,55,.92);border:1px solid rgba(var(--gold-rgb),.5);border-radius:7px;color:#e2e8f0;font-size:11px;font-weight:700;cursor:pointer;font-family:Outfit,sans-serif;">Change Order</button>
         <button id="vpTrackerBtn" onclick="openSalesTracker()" title="Sales Commission Tracker" style="display:none;padding:6px 10px;background:rgba(40,40,55,.92);border:1px solid rgba(var(--gold-rgb),.5);border-radius:7px;color:#e2e8f0;font-size:11px;font-weight:700;cursor:pointer;font-family:Outfit,sans-serif;">Sales Tracker</button>
+        <button id="vpMarkSoldBtn" onclick="openMarkSold()" title="Mark this quote sold and start its tracker entry" style="display:none;padding:6px 10px;background:rgba(34,197,94,.14);border:1px solid rgba(34,197,94,.55);border-radius:7px;color:#22c55e;font-size:11px;font-weight:700;cursor:pointer;font-family:Outfit,sans-serif;">Mark Sold</button>
         <button id="vpChartsBtn" onclick="openMetalCharts()" title="Metal length and cup charts - the live tables the material list reads - plus the awning, bracket and shutter reference lists" style="padding:6px 10px;background:rgba(40,40,55,.92);border:1px solid rgba(var(--gold-rgb),.5);border-radius:8px;color:var(--gold);font-size:11px;font-weight:700;font-family:'Outfit',sans-serif;cursor:pointer;text-align:center;">Material Reference</button>
       </div>
+      <style>
+        /* The utility column scrolls once it runs out of room. Without this the
+           buttons compress instead of overflowing, and the labels get clipped. */
+        #vpUtilityCol > button { flex: 0 0 auto; }
+        #vpUtilityCol::-webkit-scrollbar { width: 5px; }
+        #vpUtilityCol::-webkit-scrollbar-track { background: transparent; }
+        #vpUtilityCol::-webkit-scrollbar-thumb { background: rgba(255,255,255,.18); border-radius: 3px; }
+      </style>
       <div class="vp-btn-row" id="vpBtnRow" style="display:none;"></div>
     </div>
     <!-- Static toggle bar — only shown on mobile, sits BELOW the render -->
@@ -13657,6 +13666,154 @@ window.openMetalCharts = function() {
   window._mcRender();
 };
 
+// ── MARK SOLD ───────────────────────────────────────────────────────────────
+// Turning a sold quote into a tracker entry by hand meant retyping the
+// customer, the size and the material figure. All three are already on the
+// quote, so this reads them straight off it.
+//
+// The catch this works around: pricing_results.materialOnly is written by
+// _snapBreakFor(), which returns the FIRST variant with a non-zero total in a
+// fixed order (OH, NoOH, Steel, Stud, Cypress, BB) -- not the one that sold.
+// Price three options, sell the Steel, and that figure is the Wood OH material
+// cost. Each variant keeps its own materialOnly, so this asks which one sold
+// and takes the figure from that variant instead of guessing.
+window.MARK_SOLD_STATUS    = window.MARK_SOLD_STATUS    || 'sold';
+window.COMMISSION_RATE     = (window.COMMISSION_RATE != null) ? window.COMMISSION_RATE : 0.025;
+window.TRACKER_PREFILL_KEY = window.TRACKER_PREFILL_KEY || 'tracker_prefill';
+
+window.SOLD_VARIANTS = window.SOLD_VARIANTS || [
+  { key:'totalOH',      label:'Wood w/ Soffit', get:function(){ return window._lastPriceOH; } },
+  { key:'totalNoOH',    label:'Wood No Soffit', get:function(){ return window._lastPriceNoOH; } },
+  { key:'totalSteel',   label:'Steel Truss',    get:function(){ return window._lastPriceSteel; } },
+  { key:'totalStud',    label:'Stud Frame',     get:function(){ return window._lastPriceStud; } },
+  { key:'totalCypress', label:'Cypress',        get:function(){ return window._lastPriceCypress; } },
+  { key:'totalBB',      label:'Metal B&B',      get:function(){ return window._lastPriceBB; } },
+  { key:'totalRedIron', label:'Red Iron',       get:function(){
+      return (window.SauceRedIron && window.SauceRedIron.active()) ? window.SauceRedIron.results() : null; } }
+];
+
+function _msNum(v) {
+  if (v == null) return 0;
+  return parseFloat(String(v).replace(/[^0-9.\-]/g, '')) || 0;
+}
+
+// Only the options that were actually priced.
+window._msPriced = function() {
+  return window.SOLD_VARIANTS.map(function(v) {
+    var r = null;
+    try { r = v.get(); } catch(e) { r = null; }
+    if (!r) return null;
+    var tot = _msNum(r.total), mat = _msNum(r.materialOnly != null ? r.materialOnly : r.material);
+    if (tot <= 0) return null;
+    return { key:v.key, label:v.label, total:tot, material:mat };
+  }).filter(Boolean);
+};
+
+var _MONTH_ABBR = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+function _msMonth() {
+  var d = new Date();
+  return _MONTH_ABBR[d.getMonth()] + ' ' + d.getFullYear();
+}
+
+// Everything the tracker needs, from the quote plus the chosen option.
+window._msBuildRow = function(choice) {
+  var sf = (typeof window.collectSalesFields === 'function') ? (window.collectSalesFields() || {}) : {};
+  var name = sf.name || (document.getElementById('st_name') || {}).value || '';
+  var Q    = window.Q || {};
+  var size = (Q.w && Q.l && Q.h) ? (Q.w + 'x' + Q.l + 'x' + Q.h) : '';
+  var desc = [size, choice ? choice.label : ''].filter(Boolean).join('  \u2014  ');
+  var mat  = choice ? choice.material : 0;
+  var matOnly = false;
+  try { matOnly = !!(document.getElementById('st_materialKit') || {}).checked; } catch(e) {}
+  return {
+    quoteId:    window._savedQuoteId || '',
+    soldOption: choice ? choice.key : '',
+    order:      '',
+    month:      _msMonth(),
+    customer:   name,
+    desc:       desc,
+    material:   Math.round(mat * 100) / 100,
+    commission: Math.round(mat * window.COMMISSION_RATE * 100) / 100,
+    cs:         null,
+    shipDate:   '',
+    matOnly:    matOnly,
+    notes:      window._savedQuoteId ? ('From quote ' + window._savedQuoteId) : ''
+  };
+};
+
+window.openMarkSold = function() {
+  if (!window._savedQuoteId) {
+    alert('Save the quote first -- Mark Sold records the sale against a saved quote.');
+    return;
+  }
+  var priced = window._msPriced();
+  if (!priced.length) {
+    alert('No priced option found on this quote. Price it, then mark it sold.');
+    return;
+  }
+  if (priced.length === 1) { _msConfirm(priced[0]); return; }
+  _msPick(priced);
+};
+
+// More than one option was priced -- ask which one sold rather than assume.
+function _msPick(priced) {
+  var old = document.getElementById('msOverlay');
+  if (old) old.remove();
+  var ov = document.createElement('div');
+  ov.id = 'msOverlay';
+  ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:99999;display:flex;align-items:center;justify-content:center;font-family:Outfit,sans-serif;';
+  var rows = priced.map(function(v, i) {
+    return '<button data-i="' + i + '" class="ms-opt" style="width:100%;text-align:left;padding:11px 14px;margin-bottom:7px;'
+      + 'background:rgba(40,40,55,.92);border:1px solid rgba(255,255,255,.14);border-radius:9px;color:#e2e8f0;'
+      + 'font-size:13px;font-weight:700;cursor:pointer;font-family:Outfit,sans-serif;display:flex;justify-content:space-between;gap:14px;">'
+      + '<span>' + v.label + '</span>'
+      + '<span style="color:#22c55e;font-weight:800;">$' + Math.round(v.material).toLocaleString('en-US') + ' material</span>'
+      + '</button>';
+  }).join('');
+  ov.innerHTML = '<div style="background:#16181f;border:1px solid rgba(255,255,255,.16);border-radius:14px;padding:22px;width:420px;max-width:94vw;">'
+    + '<div style="font-size:15px;font-weight:900;color:#22c55e;margin-bottom:5px;">Which option sold?</div>'
+    + '<div style="font-size:11.5px;color:#9aa3b2;margin-bottom:15px;line-height:1.5;">This quote priced more than one. The commission is figured on the material cost of the one that sold.</div>'
+    + rows
+    + '<button id="msCancel" style="width:100%;margin-top:6px;padding:9px;background:transparent;border:1px solid rgba(255,255,255,.18);border-radius:8px;color:#8a95a8;font-size:12px;cursor:pointer;font-family:Outfit,sans-serif;">Cancel</button>'
+    + '</div>';
+  document.body.appendChild(ov);
+  ov.querySelector('#msCancel').onclick = function(){ ov.remove(); };
+  ov.addEventListener('click', function(e){ if (e.target === ov) ov.remove(); });
+  Array.prototype.forEach.call(ov.querySelectorAll('.ms-opt'), function(b) {
+    b.onclick = function() {
+      var v = priced[+b.getAttribute('data-i')];
+      ov.remove();
+      _msConfirm(v);
+    };
+  });
+}
+
+async function _msConfirm(choice) {
+  var row = window._msBuildRow(choice);
+  if (!row.customer) {
+    if (!confirm('This quote has no customer name. Mark it sold anyway?')) return;
+  }
+  // Record the sale on the quote itself. A failure here must not swallow the
+  // handoff -- the tracker entry is the part that matters.
+  var statusOk = true;
+  try {
+    if (typeof sbUpdateStatus === 'function') {
+      await sbUpdateStatus(window._savedQuoteId, window.MARK_SOLD_STATUS);
+    } else { statusOk = false; }
+  } catch(e) { statusOk = false; }
+
+  try { localStorage.setItem(window.TRACKER_PREFILL_KEY, JSON.stringify(row)); }
+  catch(e) {
+    alert('Could not hand this to the tracker -- browser storage is full or blocked.');
+    return;
+  }
+
+  if (!statusOk) {
+    alert('The quote status could not be updated, but the tracker entry is ready. Mark the quote sold by hand when you get a chance.');
+  }
+  window.openSalesTracker();
+}
+
 // ── SALES TRACKER ───────────────────────────────────────────────────────────
 // The tracker is a sibling page that shares this tool's Supabase session
 // (both read and write localStorage 'sauce_session'), so it opens already
@@ -13682,7 +13839,7 @@ window._trackerBadge = function() {
     try { n += (JSON.parse(localStorage.getItem('tracker_pending')     || '[]') || []).length; } catch(e) {}
     try { n += (JSON.parse(localStorage.getItem('tracker_pending_del') || '[]') || []).length; } catch(e) {}
     if (n > 0) {
-      btn.textContent = 'Sales Tracker (' + n + ' unsaved)';
+      btn.textContent = 'Tracker \u2022 ' + n;
       btn.style.borderColor = 'rgba(239,68,68,.75)';
       btn.style.color = '#ef4444';
       btn.title = n + ' change' + (n === 1 ? '' : 's') + ' could not be saved. Open the tracker to retry.';
@@ -13712,6 +13869,8 @@ window.refreshAccountButtons = function() {
     var tk = document.getElementById('vpTrackerBtn');
     if (tk) tk.style.display = (isSuperUser() && !window._realUser) ? '' : 'none';
     if (tk) window._trackerBadge();
+    var ms = document.getElementById('vpMarkSoldBtn');
+    if (ms) ms.style.display = (isSuperUser() && !window._realUser) ? '' : 'none';
   } catch(e) {}
   var admin = (typeof isCompanyAdminUser === 'function') ? isCompanyAdminUser() : false;
   [['vpActivityBtn', admin], ['vpHardRefreshBtn', admin], ['vpPromoBtn', admin], ['vpUsersBtn', admin],
@@ -31961,7 +32120,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M398-1221';
+window.SAUCE_BUILD = 'M400-1221';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
