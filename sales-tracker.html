@@ -492,6 +492,15 @@
   /* ── PHOTO BADGE ─────────────────────────────── */
   .has-photo { font-size: 11px; color: var(--blue); }
 
+  /* ── QUOTE LINK ──────────────────────────────── */
+  .q-link {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 22px; height: 22px; border-radius: 4px;
+    color: var(--text3); text-decoration: none; vertical-align: middle;
+    transition: color .15s, background .15s;
+  }
+  .q-link:hover { color: var(--amber); background: var(--amber-dim); }
+
   /* ── SAVE STATUS ─────────────────────────────── */
   .save-pill {
     display: flex; align-items: center; gap: 7px;
@@ -1193,6 +1202,7 @@ function rowToOrder(r) {
     shipDate:   r.ship_date || '',
     matOnly:    r.mat_only || false,
     notes:      r.notes || '',
+    quoteId:    r.quote_id || '',
   };
 }
 
@@ -1214,6 +1224,9 @@ function orderToRow(o) {
     ship_date:   o.shipDate || '',
     mat_only:    !!o.matOnly,
     notes:       o.notes || '',
+    // Links the row back to the quote it was sold from. Null on anything
+    // entered by hand, which is fine -- the column is nullable.
+    quote_id:    o.quoteId || null,
   };
 }
 
@@ -1328,6 +1341,33 @@ window.addEventListener('beforeunload', function(e) {
     return '';
   }
 });
+
+// ── QUOTE LINK ──────────────────────────────────────────────────────────────
+// The quoting tool opens a saved job from ?quote=<id>, so a row that came from
+// Mark Sold can point straight back at it. The tool is a sibling file, so the
+// link is resolved relative to this page rather than hardcoded to a host.
+window.TOOL_FILE = window.TOOL_FILE || 'sales-tool.html';
+
+function quoteHref(qid) {
+  if (!qid) return '';
+  try { return new URL(window.TOOL_FILE + '?quote=' + encodeURIComponent(qid), location.href).href; }
+  catch(e) { return window.TOOL_FILE + '?quote=' + encodeURIComponent(qid); }
+}
+
+// Small link glyph -- drawn rather than a font character so it renders the
+// same everywhere. Title carries the quote number on hover.
+function quoteIcon(qid) {
+  if (!qid) return '';
+  var href = quoteHref(qid);
+  return '<a href="' + href + '" target="_blank" rel="noopener" class="q-link"'
+       + ' title="Open quote ' + String(qid).replace(/"/g,'&quot;') + '"'
+       + ' onclick="event.stopPropagation()">'
+       + '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor"'
+       + ' stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">'
+       + '<path d="M14 3h7v7"/><path d="M10 14 21 3"/>'
+       + '<path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/>'
+       + '</svg></a>';
+}
 
 // ── UTILS ───────────────────────────────────────────────────────────────────
 const fmt$ = n => '$' + (n||0).toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2});
@@ -1728,7 +1768,7 @@ function renderOrders() {
       <td class="editable" onclick="startEdit(${o.id},'shipDate',this)">${o.shipDate||'—'}</td>
       <td><span class="shipped-dot ${o.shipDate?'yes':'no'}"></span>${o.shipDate?'Shipped':'Pending'}</td>
       <td class="editable" onclick="toggleMatOnlyRow(${o.id},this)" title="Click to toggle Material Only">${o.matOnly ? '<span class="badge-matonly">Mat Only</span>' : '<span style="color:var(--text3);font-size:11px">—</span>'}</td>
-      <td><button class="row-del" onclick="deleteOrder(${o.id})">✕</button></td>
+      <td style="white-space:nowrap;text-align:right;">${quoteIcon(o.quoteId)}<button class="row-del" onclick="deleteOrder(${o.id})">✕</button></td>
     </tr>
   `).join('');
 
@@ -1827,11 +1867,13 @@ function deleteOrder(id) {
 
 // ── MODAL ─────────────────────────────────────────────────────────────────────
 let _editId = null;
+let _formQuoteId = '';   // set by a Mark Sold handoff, cleared otherwise
 
 function editOrder(id) {
   const o = orders.find(o => o.id == id);
   if (!o) return;
   _editId = id;
+  _formQuoteId = o.quoteId || '';     // keep the link when editing an existing row
   document.getElementById('modal-title').textContent = 'Edit Order';
   document.getElementById('f-order').value    = o.order || '';
   document.getElementById('f-month').value    = o.month || CURRENT_MONTH;
@@ -1848,6 +1890,7 @@ function editOrder(id) {
 
 function openModal() {
   _editId = null;
+  _formQuoteId = '';
   document.getElementById('modal-title').textContent = 'New Order';
   document.getElementById('f-order').value = '';
   document.getElementById('f-customer').value = '';
@@ -1887,6 +1930,7 @@ function saveOrder() {
     notes:      document.getElementById('f-notes').value.trim(),
     matOnly:    document.getElementById('f-matonly').checked,
   };
+  if (_formQuoteId) data.quoteId = _formQuoteId;
   if (!data.customer && !data.order) {
     document.getElementById('f-customer').focus();
     return;
@@ -1936,6 +1980,7 @@ function applyPrefill(d) {
   document.getElementById('f-shipdate').value   = d.shipDate || '';
   document.getElementById('f-notes').value      = d.notes || '';
   document.getElementById('f-matonly').checked  = !!d.matOnly;
+  _formQuoteId = d.quoteId || '';
   var sel = document.getElementById('f-month');
   if (sel && d.month) {
     var has = Array.prototype.some.call(sel.options, function(o){ return o.value === d.month; });
