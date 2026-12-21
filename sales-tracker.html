@@ -91,7 +91,9 @@
   .app {
     position: fixed;
     top: 56px; left: 0; right: 0; bottom: 0;
+    transition: top .15s;
   }
+  body.has-alert .app { top: 101px; }
   .tab-panel {
     display: none;
     position: absolute;
@@ -489,6 +491,51 @@
 
   /* ── PHOTO BADGE ─────────────────────────────── */
   .has-photo { font-size: 11px; color: var(--blue); }
+
+  /* ── SAVE STATUS ─────────────────────────────── */
+  .save-pill {
+    display: flex; align-items: center; gap: 7px;
+    padding: 5px 12px; border-radius: 999px;
+    font-size: 11px; font-weight: 700; letter-spacing: 1px;
+    text-transform: uppercase; white-space: nowrap;
+    border: 1px solid var(--border2); background: var(--bg3); color: var(--text3);
+  }
+  .save-pill .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text3); flex-shrink: 0; }
+  .save-pill.ok     { color: var(--green); border-color: rgba(34,197,94,.35); background: var(--green-dim); }
+  .save-pill.ok .dot     { background: var(--green); }
+  .save-pill.saving { color: var(--amber); border-color: var(--amber2); background: var(--amber-dim); }
+  .save-pill.saving .dot { background: var(--amber); }
+  .save-pill.bad    { color: var(--red); border-color: rgba(239,68,68,.45); background: var(--red-dim); cursor: pointer; }
+  .save-pill.bad .dot    { background: var(--red); }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
+  .save-pill.saving .dot, .save-pill.bad .dot { animation: pulse 1.1s infinite; }
+
+  .alert-bar {
+    display: none;
+    position: fixed; top: 56px; left: 0; right: 0; z-index: 99;
+    padding: 11px 24px;
+    font-size: 13px;
+    font-weight: 500;
+    border-bottom: 1px solid var(--border);
+    align-items: center;
+    gap: 12px;
+  }
+  .alert-bar.show { display: flex; }
+  .alert-bar.err  { background: var(--red-dim);   color: #ffb4b4; border-bottom-color: rgba(239,68,68,.4); }
+  .alert-bar.warn { background: var(--amber-dim); color: #ffcf96; border-bottom-color: var(--amber2); }
+  .alert-bar .ab-x {
+    margin-left: auto; background: none; border: 1px solid currentColor;
+    color: inherit; border-radius: 4px; padding: 3px 10px; cursor: pointer;
+    font-family: 'Barlow', sans-serif; font-size: 11px; opacity: .8;
+  }
+  .alert-bar .ab-x:hover { opacity: 1; }
+  .alert-bar .ab-act {
+    background: currentColor; border: none; border-radius: 4px;
+    padding: 4px 12px; cursor: pointer; font-family: 'Barlow Condensed', sans-serif;
+    font-size: 12px; font-weight: 700; letter-spacing: .5px; text-transform: uppercase;
+  }
+  .alert-bar.err  .ab-act { color: #2a0d0d; }
+  .alert-bar.warn .ab-act { color: #2a1a00; }
 </style>
 </head>
 <body>
@@ -508,13 +555,17 @@
 </div>
 
 
+<div class="header" id="app-header" style="display:none">
   <div class="header-logo">STM Sales</div>
   <div class="header-sub">Commission Tracker · Lain Hinson</div>
   <div class="header-tabs">
+    <div class="save-pill" id="save-pill" onclick="onPillClick()" title="Save status"><span class="dot"></span><span id="save-pill-txt">Loading</span></div>
     <button class="htab active" onclick="showTab('dashboard')">Dashboard</button>
     <button class="htab" onclick="showTab('orders')">Orders</button>
   </div>
 </div>
+
+<div class="alert-bar" id="alert-bar"></div>
 
 <div class="app" id="app" style="display:none">
 
@@ -685,18 +736,138 @@ const SB_URL = 'https://rvhzploxeeqgggjefsif.supabase.co';
 const SB_KEY = 'sb_publishable_JFnksTNbexbFQ0LZtC3Olg_Tf2baKx4';
 const GAS_URL = 'https://script.google.com/macros/s/AKfycbw8V4A6F2o8gaBFQDEcYt8V91S5we2elm2a4bKey6pzcAX4pj845VHdcHjQyc7-J7E1/exec';
 
+// Session key is shared with the main sales tool on purpose: sign in to either
+// one and the other is already signed in.
+const SESS_KEY  = 'sauce_session';
+const QUEUE_KEY = 'tracker_pending';      // rows that failed to save
+const DELQ_KEY  = 'tracker_pending_del';  // deletions that failed
+
+// ── WHY THIS FILE CHANGED ─────────────────────────────────────────────────────
+// commission_orders has row-level security on, and both of its policies are
+// scoped to the `authenticated` role. This page used to log in through the
+// Apps Script and then send the PUBLISHABLE key to Supabase, so every request
+// arrived as `anon` and RLS rejected it:
+//   - reads came back 200 with an empty list, so the table just looked empty
+//   - writes were rejected, and the catch block logged a console warning
+// Nothing surfaced, there was no local fallback, and orders typed into the page
+// lived only in memory until the tab closed. Three things are fixed here:
+//   1. Sign in to Supabase and send the session token, so RLS allows the write
+//   2. Every failure is shown on screen instead of swallowed
+//   3. A failed save is queued in localStorage and retried, never dropped
+
 // ── AUTH ──────────────────────────────────────────────────────────────────────
 let currentUser = null;
+let _session    = null;   // { access_token, refresh_token, expires_at }
+let _readOnly   = false;  // signed in via the Apps Script fallback -> cannot write
 
-function restoreSession() {
+function _sbHeaders(extra) {
+  const tok = (_session && _session.access_token) ? _session.access_token : SB_KEY;
+  return Object.assign({
+    'apikey': SB_KEY,
+    'Authorization': 'Bearer ' + tok,
+    'Content-Type': 'application/json'
+  }, extra || {});
+}
+
+function saveSession(sess) {
+  if (!sess) return;
+  if (sess.expires_in && !sess.expires_at) {
+    sess.expires_at = Math.floor(Date.now()/1000) + sess.expires_in;
+  }
+  _session = sess;
+  try { localStorage.setItem(SESS_KEY, JSON.stringify(sess)); } catch(e) {}
+}
+
+function clearSession() {
+  _session = null;
+  try { localStorage.removeItem(SESS_KEY); sessionStorage.removeItem(SESS_KEY); } catch(e) {}
+}
+
+async function refreshSession(refreshToken) {
   try {
-    const raw = localStorage.getItem('sauce_user') || sessionStorage.getItem('sauce_user');
-    if (!raw) return false;
-    const u = JSON.parse(raw);
-    if (!u || !u.token || (u.loginExpiry && Date.now() > u.loginExpiry)) return false;
-    currentUser = u;
-    return true;
-  } catch(e) { return false; }
+    const r = await fetch(SB_URL + '/auth/v1/token?grant_type=refresh_token', {
+      method: 'POST',
+      headers: { 'apikey': SB_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refresh_token: refreshToken })
+    });
+    if (!r.ok) return null;
+    const d = await r.json();
+    return (d && d.access_token) ? d : null;
+  } catch(e) { return null; }
+}
+
+// Username -> email. email_for_username is SECURITY DEFINER and executable by
+// anon, so this works before there is a session.
+async function emailForUsername(u) {
+  try {
+    const r = await fetch(SB_URL + '/rest/v1/rpc/email_for_username', {
+      method: 'POST',
+      headers: { 'apikey': SB_KEY, 'Authorization': 'Bearer ' + SB_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ u: String(u||'').trim() })
+    });
+    if (!r.ok) return null;
+    const d = await r.json();
+    return (typeof d === 'string' && d.indexOf('@') > 0) ? d : null;
+  } catch(e) { return null; }
+}
+
+async function sbSignIn(usernameOrEmail, password) {
+  let email = String(usernameOrEmail||'').trim();
+  if (email.indexOf('@') < 0) {
+    email = await emailForUsername(email);
+    if (!email) return { success:false, error:'No Supabase account with that username.' };
+  }
+  try {
+    const r = await fetch(SB_URL + '/auth/v1/token?grant_type=password', {
+      method: 'POST',
+      headers: { 'apikey': SB_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: email, password: password })
+    });
+    const d = await r.json().catch(() => null);
+    if (!r.ok || !d || !d.access_token) {
+      return { success:false, error:(d && (d.error_description || d.msg)) || 'Invalid username or password.' };
+    }
+    return { success:true, session:d };
+  } catch(e) {
+    return { success:false, error:'Could not reach the server.' };
+  }
+}
+
+async function restoreSession() {
+  let raw = null;
+  try { raw = sessionStorage.getItem(SESS_KEY) || localStorage.getItem(SESS_KEY); } catch(e) {}
+  if (raw) {
+    let sess = null;
+    try { sess = JSON.parse(raw); } catch(e) { sess = null; }
+    if (sess && sess.access_token) {
+      const now = Math.floor(Date.now()/1000);
+      if (sess.expires_at && sess.expires_at - 60 > now) {
+        _session = sess;
+      } else if (sess.refresh_token) {
+        const fresh = await refreshSession(sess.refresh_token);
+        if (fresh) saveSession(fresh); else { clearSession(); return false; }
+      } else { clearSession(); return false; }
+      // Recover the display name for the header / salesman column.
+      try {
+        const raw2 = localStorage.getItem('sauce_user');
+        if (raw2) currentUser = JSON.parse(raw2);
+      } catch(e) {}
+      if (!currentUser || !currentUser.username) {
+        const claims = readClaims(_session.access_token);
+        const em = (claims && claims.email) || '';
+        currentUser = { username: em ? em.split('@')[0] : 'lain.hinson', fullName: em || '' };
+      }
+      _readOnly = false;
+      return true;
+    }
+  }
+  return false;
+}
+
+function readClaims(tok) {
+  try {
+    return JSON.parse(atob(String(tok).split('.')[1].replace(/-/g,'+').replace(/_/g,'/')));
+  } catch(e) { return null; }
 }
 
 async function doLogin() {
@@ -706,19 +877,42 @@ async function doLogin() {
   const btn = document.getElementById('l-btn');
   if (!u || !p) { err.textContent = 'Enter username and password.'; return; }
   btn.textContent = 'Signing in…'; btn.disabled = true; err.textContent = '';
+
+  // Supabase first -- this is the only path that can actually read or write.
+  const signed = await sbSignIn(u, p);
+  if (signed.success) {
+    saveSession(signed.session);
+    const claims = readClaims(signed.session.access_token);
+    currentUser = { username: u, fullName: (claims && claims.email) || u,
+                    loginExpiry: Date.now() + 24*3600*1000 };
+    try { localStorage.setItem('sauce_user', JSON.stringify(currentUser)); } catch(e) {}
+    _readOnly = false;
+    startApp();
+    return;
+  }
+
+  // Fall back to the Apps Script so a Supabase outage does not lock you out --
+  // but saving is OFF on this path, and the app says so rather than pretending.
   try {
     const r = await fetch(GAS_URL, { method:'POST', headers:{'Content-Type':'text/plain'},
       body: JSON.stringify({ action:'login', username:u, password:p }) });
     const d = await r.json();
-    if (!d.success) throw new Error(d.error || 'Login failed');
+    if (!d.success) throw new Error(d.error || signed.error || 'Login failed');
     currentUser = { username:u, fullName:d.fullName||u, token:d.token||'',
                     loginExpiry: Date.now() + 24*3600*1000 };
-    localStorage.setItem('sauce_user', JSON.stringify(currentUser));
+    try { localStorage.setItem('sauce_user', JSON.stringify(currentUser)); } catch(e) {}
+    _readOnly = true;
     startApp();
   } catch(e) {
-    err.textContent = e.message || 'Login failed';
+    err.textContent = signed.error || e.message || 'Login failed';
     btn.textContent = 'Sign In'; btn.disabled = false;
   }
+}
+
+function signOut() {
+  clearSession();
+  try { localStorage.removeItem('sauce_user'); } catch(e) {}
+  location.reload();
 }
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -726,17 +920,158 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('l-user')?.addEventListener('keydown', e => { if(e.key==='Enter') document.getElementById('l-pass').focus(); });
 });
 
+// ── STATUS / ALERTS ───────────────────────────────────────────────────────────
+let _inFlight = 0;
+let _lastErr  = '';
+
+function showAlert(msg, kind, actionLabel, actionFn) {
+  const bar = document.getElementById('alert-bar');
+  if (!bar) return;
+  bar.className = 'alert-bar show ' + (kind || 'err');
+  bar.innerHTML = '';
+  const span = document.createElement('span');
+  span.textContent = msg;
+  bar.appendChild(span);
+  if (actionLabel && actionFn) {
+    const b = document.createElement('button');
+    b.className = 'ab-act'; b.textContent = actionLabel;
+    b.onclick = actionFn;
+    bar.appendChild(b);
+  }
+  const x = document.createElement('button');
+  x.className = 'ab-x'; x.textContent = 'Dismiss';
+  x.onclick = hideAlert;
+  bar.appendChild(x);
+  document.body.classList.add('has-alert');
+}
+
+function hideAlert() {
+  const bar = document.getElementById('alert-bar');
+  if (bar) { bar.className = 'alert-bar'; bar.innerHTML = ''; }
+  document.body.classList.remove('has-alert');
+}
+
+function updateSavePill() {
+  const pill = document.getElementById('save-pill');
+  const txt  = document.getElementById('save-pill-txt');
+  if (!pill || !txt) return;
+  const pending = qRead().length + qReadDel().length;
+  pill.classList.remove('ok','saving','bad');
+  if (pending > 0) {
+    pill.classList.add('bad');
+    txt.textContent = pending + ' Unsaved';
+    pill.title = 'Click to retry saving';
+  } else if (_inFlight > 0) {
+    pill.classList.add('saving');
+    txt.textContent = 'Saving';
+    pill.title = 'Saving to the database';
+  } else if (_readOnly) {
+    pill.classList.add('bad');
+    txt.textContent = 'Read Only';
+    pill.title = 'Signed in without database access -- changes cannot be saved';
+  } else {
+    pill.classList.add('ok');
+    txt.textContent = 'Saved';
+    pill.title = 'All changes saved';
+  }
+}
+
+function onPillClick() {
+  if (qRead().length || qReadDel().length) flushQueue(true);
+  else if (_readOnly) showAlert('You are signed in without database access. Sign out and sign in again with your Supabase password to enable saving.', 'warn', 'Sign out', signOut);
+}
+
+// ── PENDING QUEUE ─────────────────────────────────────────────────────────────
+// A write that fails is held here instead of being dropped, and retried on the
+// next save, on page load, and when you click the status pill.
+function qRead()    { try { return JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]'); } catch(e) { return []; } }
+function qReadDel() { try { return JSON.parse(localStorage.getItem(DELQ_KEY)  || '[]'); } catch(e) { return []; } }
+function qWrite(a)    { try { localStorage.setItem(QUEUE_KEY, JSON.stringify(a)); } catch(e) {} }
+function qWriteDel(a) { try { localStorage.setItem(DELQ_KEY,  JSON.stringify(a)); } catch(e) {} }
+
+function qAdd(row) {
+  const a = qRead().filter(r => String(r.id) !== String(row.id));
+  a.push(row);
+  qWrite(a);
+  updateSavePill();
+}
+function qDrop(id) {
+  qWrite(qRead().filter(r => String(r.id) !== String(id)));
+  updateSavePill();
+}
+function qAddDel(id) {
+  const a = qReadDel().filter(x => String(x) !== String(id));
+  a.push(String(id));
+  qWriteDel(a);
+  updateSavePill();
+}
+function qDropDel(id) {
+  qWriteDel(qReadDel().filter(x => String(x) !== String(id)));
+  updateSavePill();
+}
+
+async function flushQueue(announce) {
+  const rows = qRead(), dels = qReadDel();
+  if (!rows.length && !dels.length) { updateSavePill(); return true; }
+  let failed = 0;
+  _inFlight++; updateSavePill();
+  for (const row of rows) {
+    try { await sbPost(row); qDrop(row.id); } catch(e) { failed++; }
+  }
+  for (const id of dels) {
+    try { await sbDel(id); qDropDel(id); } catch(e) { failed++; }
+  }
+  _inFlight--; updateSavePill();
+  if (failed === 0) {
+    hideAlert();
+    if (announce) showAlert('All pending changes saved.', 'warn');
+    return true;
+  }
+  showAlert(failed + ' change' + (failed===1?'':'s') + ' still could not be saved. They are held on this computer and will be retried.', 'err', 'Retry now', () => flushQueue(true));
+  return false;
+}
+
 // ── SUPABASE ──────────────────────────────────────────────────────────────────
-async function sbFetch(path, opts={}) {
+async function sbFetch(path, opts={}, _retried) {
   const r = await fetch(SB_URL + '/rest/v1/' + path, {
     ...opts,
-    headers: { 'apikey':SB_KEY, 'Authorization':'Bearer '+SB_KEY,
-               'Content-Type':'application/json', ...(opts.headers||{}) }
+    headers: _sbHeaders(opts.headers)
   });
+  // An expired token looks like a permission failure -- refresh once and retry
+  // before treating it as one.
+  if ((r.status === 401 || r.status === 403) && !_retried && _session && _session.refresh_token) {
+    const fresh = await refreshSession(_session.refresh_token);
+    if (fresh) { saveSession(fresh); return sbFetch(path, opts, true); }
+  }
   if (r.status === 204) return null;
-  if (!r.ok) throw new Error(await r.text());
+  if (!r.ok) {
+    const body = await r.text();
+    const err = new Error(body || ('HTTP ' + r.status));
+    err.status = r.status;
+    throw err;
+  }
   const ct = r.headers.get('content-type')||'';
   return ct.includes('json') ? r.json() : null;
+}
+
+function sbPost(row) {
+  return sbFetch('commission_orders', {
+    method: 'POST',
+    body: JSON.stringify(row),
+    headers: { 'Prefer':'resolution=merge-duplicates,return=minimal' }
+  });
+}
+
+function sbDel(id) {
+  return sbFetch('commission_orders?id=eq.' + encodeURIComponent(String(id)), {
+    method: 'DELETE', headers: { 'Prefer':'return=minimal' }
+  });
+}
+
+function _permissionMsg(e) {
+  const t = String((e && e.message) || '');
+  if (e && (e.status === 401 || e.status === 403)) return true;
+  return /row-level security|permission denied|JWT|not authorized/i.test(t);
 }
 
 // CS state model:
@@ -792,33 +1127,101 @@ async function loadOrders() {
   try {
     const rows = await sbFetch('commission_orders?order=id.asc&limit=2000');
     orders = (rows||[]).map(rowToOrder);
+    // An empty table on a working connection is a real state (a brand new
+    // account), but combined with no session it almost always means RLS
+    // filtered everything out -- say so instead of showing a blank tracker.
+    if (!orders.length && !_session) {
+      showAlert('Signed in without database access, so no orders could be loaded and nothing can be saved. Sign out and sign in again to fix this.', 'warn', 'Sign out', signOut);
+    }
+    mergePending();
+    return true;
   } catch(e) {
-    console.warn('Load failed:', e);
     orders = [];
+    if (_permissionMsg(e)) {
+      showAlert('The database refused this account. Your orders are safe, but this page cannot read them. Sign out and sign in again.', 'err', 'Sign out', signOut);
+    } else {
+      showAlert('Could not load your orders: ' + ((e && e.message) || 'connection failed') + '. Nothing has been changed.', 'err', 'Try again', () => init());
+    }
+    return false;
   }
+}
+
+// Rows that never made it to the database still belong on screen, or a reload
+// looks exactly like this morning did.
+function mergePending() {
+  const pend = qRead();
+  if (!pend.length) return;
+  pend.forEach(row => {
+    const o = rowToOrder(row);
+    const i = orders.findIndex(x => String(x.id) === String(o.id));
+    if (i === -1) orders.push(o); else orders[i] = o;
+  });
 }
 
 async function saveOrders() {
   // No-op — individual ops handle writes
 }
 
+// Every write goes through here. On failure the row is queued and the failure
+// is shown; it is never silently dropped.
 async function sbUpsertOrder(o) {
+  const row = orderToRow(o);
+  if (_readOnly) {
+    qAdd(row);
+    showAlert('Not saved. You are signed in without database access -- the change is held on this computer. Sign out and sign in again to save it.', 'warn', 'Sign out', signOut);
+    return false;
+  }
+  _inFlight++; updateSavePill();
   try {
-    await sbFetch('commission_orders', {
-      method: 'POST',
-      body: JSON.stringify(orderToRow(o)),
-      headers: { 'Prefer':'resolution=merge-duplicates,return=minimal' }
-    });
-  } catch(e) { console.warn('Upsert failed:', e); }
+    await sbPost(row);
+    qDrop(row.id);
+    _inFlight--; updateSavePill();
+    if (qRead().length || qReadDel().length) flushQueue(false);
+    return true;
+  } catch(e) {
+    _inFlight--;
+    qAdd(row);
+    _lastErr = (e && e.message) || '';
+    if (_permissionMsg(e)) {
+      showAlert('Not saved -- the database refused this account. The change is held on this computer. Sign out and sign in again, then click Retry.', 'err', 'Sign out', signOut);
+    } else {
+      showAlert('Not saved -- ' + (_lastErr || 'connection failed') + '. The change is held on this computer and will be retried.', 'err', 'Retry now', () => flushQueue(true));
+    }
+    updateSavePill();
+    return false;
+  }
 }
 
 async function sbDeleteOrder(id) {
+  if (_readOnly) {
+    qAddDel(id);
+    showAlert('Delete not saved. You are signed in without database access.', 'warn', 'Sign out', signOut);
+    return false;
+  }
+  _inFlight++; updateSavePill();
   try {
-    await sbFetch('commission_orders?id=eq.' + encodeURIComponent(String(id)), {
-      method: 'DELETE', headers: { 'Prefer':'return=minimal' }
-    });
-  } catch(e) { console.warn('Delete failed:', e); }
+    await sbDel(id);
+    qDropDel(id);
+    _inFlight--; updateSavePill();
+    return true;
+  } catch(e) {
+    _inFlight--;
+    qAddDel(id);
+    showAlert('Delete not saved -- ' + ((e && e.message) || 'connection failed') + '. It is held on this computer and will be retried.', 'err', 'Retry now', () => flushQueue(true));
+    updateSavePill();
+    return false;
+  }
 }
+
+// Last line of defence: if anything is still unsaved, say so before the tab
+// closes. This is the warning that was missing this morning.
+window.addEventListener('beforeunload', function(e) {
+  if (qRead().length || qReadDel().length || _inFlight > 0) {
+    e.preventDefault();
+    e.returnValue = '';
+    return '';
+  }
+});
 
 // ── UTILS ───────────────────────────────────────────────────────────────────
 const fmt$ = n => '$' + (n||0).toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2});
@@ -1048,6 +1451,16 @@ function drawChart(months) {
 
   // Area
   const pts = vals.map((v, i) => [pad.l + i * stepX, pad.t + cH - (v / maxV) * cH]);
+
+  // With no months yet there is nothing to plot, and pts[0] threw here --
+  // which aborted renderDashboard partway, so the month cards never drew.
+  if (!pts.length) {
+    ctx.fillStyle = '#5a6475';
+    ctx.font = '11px Barlow, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('No commission history yet', W/2, H/2);
+    return;
+  }
   const grad = ctx.createLinearGradient(0, pad.t, 0, pad.t + cH);
   grad.addColorStop(0, 'rgba(255,140,0,.25)');
   grad.addColorStop(1, 'rgba(255,140,0,0)');
@@ -1376,7 +1789,10 @@ function saveOrder() {
     const idx = orders.findIndex(o => o.id == _editId);
     if (idx !== -1) { orders[idx] = Object.assign(orders[idx], data); sbUpsertOrder(orders[idx]); }
   } else {
-    data.id = 900000 + Date.now() % 1000000;
+    // Was 900000 + Date.now() % 1000000, which repeats every 16m 40s -- two
+    // orders entered that far apart collided and the upsert overwrote the
+    // first one. The raw timestamp is unique and still numeric.
+    data.id = Date.now();
     orders.push(data);
     sbUpsertOrder(data);
   }
@@ -1389,6 +1805,12 @@ function saveOrder() {
 function startApp() {
   document.getElementById('login-screen').style.display = 'none';
   document.getElementById('app').style.display = 'block';
+  const hdr = document.getElementById('app-header');
+  if (hdr) hdr.style.display = 'flex';
+  updateSavePill();
+  if (_readOnly) {
+    showAlert('Signed in without database access -- you can look, but nothing will save. Sign out and sign in again with your Supabase password.', 'warn', 'Sign out', signOut);
+  }
   init();
 }
 
@@ -1404,16 +1826,32 @@ function init() {
   loadOrders().then(() => {
     renderDashboard();
     renderOrders();
+    updateSavePill();
+    // Anything left over from a previous session gets another try now.
+    if (qRead().length || qReadDel().length) {
+      flushQueue(false).then(() => { renderOrders(); renderDashboard(); });
+    }
   });
 }
 
 // Boot
-if (restoreSession()) {
-  startApp();
-} else {
-  document.getElementById('login-screen').style.display = 'flex';
-  document.getElementById('app').style.display = 'none';
-}
+(async function boot() {
+  const ok = await restoreSession();
+  if (ok) {
+    startApp();
+  } else {
+    document.getElementById('login-screen').style.display = 'flex';
+    document.getElementById('app').style.display = 'none';
+    const hdr = document.getElementById('app-header');
+    if (hdr) hdr.style.display = 'none';
+    // A session can expire with work still queued -- don't let it look lost.
+    if (qRead().length || qReadDel().length) {
+      const n = qRead().length + qReadDel().length;
+      const el = document.getElementById('l-err');
+      if (el) el.textContent = n + ' unsaved change' + (n===1?'':'s') + ' held on this computer. Sign in to save ' + (n===1?'it':'them') + '.';
+    }
+  }
+})();
 
 // Redraw chart on resize
 window.addEventListener('resize', () => {
