@@ -560,6 +560,7 @@
   <div class="header-sub">Commission Tracker · Lain Hinson</div>
   <div class="header-tabs">
     <div class="save-pill" id="save-pill" onclick="onPillClick()" title="Save status"><span class="dot"></span><span id="save-pill-txt">Loading</span></div>
+    <button class="htab" onclick="showDiag()" title="Why a save failed">Diag</button>
     <button class="htab active" onclick="showTab('dashboard')">Dashboard</button>
     <button class="htab" onclick="showTab('orders')">Orders</button>
   </div>
@@ -923,6 +924,8 @@ document.addEventListener('DOMContentLoaded', () => {
 // ── STATUS / ALERTS ───────────────────────────────────────────────────────────
 let _inFlight = 0;
 let _lastErr  = '';
+let _lastWrite = null;   // { at, ok, status, body, salesman }
+let _storageOk = true;   // false once localStorage has refused a write
 
 function showAlert(msg, kind, actionLabel, actionFn) {
   const bar = document.getElementById('alert-bar');
@@ -981,19 +984,87 @@ function onPillClick() {
   else if (_readOnly) showAlert('You are signed in without database access. Sign out and sign in again with your Supabase password to enable saving.', 'warn', 'Sign out', signOut);
 }
 
+// ── DIAGNOSTICS ───────────────────────────────────────────────────────────────
+// A save can fail for several reasons that look identical from the outside.
+// This shows all of them at once so a single screenshot is enough to tell
+// which one it was.
+window.showDiag = function() {
+  var claims = _session ? readClaims(_session.access_token) : null;
+  var now = Math.floor(Date.now()/1000);
+  var exp = _session && _session.expires_at;
+  var rows = [
+    ['Build',           'tracker v2'],
+    ['Signed in as',    (currentUser && currentUser.username) || '(none)'],
+    ['Writes as salesman', orderToRow({ id:0, cs:null }).salesman],
+    ['Session present', _session ? 'yes' : 'NO -- every write will be refused'],
+    ['Token subject',   claims ? (claims.sub || '(none)') : '(no token)'],
+    ['Token email',     claims ? (claims.email || '(none)') : '(no token)'],
+    ['Token role',      claims ? (claims.role || '(none)') : '(no token)'],
+    ['Token expires',   exp ? (new Date(exp*1000).toLocaleString() + (exp <= now ? '  -- EXPIRED' : '')) : '(unknown)'],
+    ['Refresh token',   (_session && _session.refresh_token) ? 'present' : 'MISSING'],
+    ['Read-only mode',  _readOnly ? 'YES' : 'no'],
+    ['Browser storage', _storageOk ? 'writable' : 'REFUSING WRITES'],
+    ['Orders loaded',   String(orders.length)],
+    ['Queued unsaved',  String(qRead().length + qReadDel().length)],
+    ['Last write',      _lastWrite
+        ? ((_lastWrite.ok ? 'OK' : 'FAILED ' + _lastWrite.status) + '  ' + _lastWrite.at
+           + (_lastWrite.body ? '\n' + _lastWrite.body : ''))
+        : '(none this session)']
+  ];
+  var old = document.getElementById('diagOverlay');
+  if (old) old.remove();
+  var ov = document.createElement('div');
+  ov.id = 'diagOverlay';
+  ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.78);z-index:100000;display:flex;align-items:center;justify-content:center;';
+  ov.innerHTML = '<div style="background:#111418;border:1px solid #252d3a;border-radius:12px;padding:22px;width:620px;max-width:95vw;max-height:88vh;overflow:auto;font-family:Barlow,sans-serif;">'
+    + '<div style="font-family:\'Barlow Condensed\',sans-serif;font-size:19px;font-weight:700;color:#ff8c00;text-transform:uppercase;letter-spacing:.5px;margin-bottom:14px;">Save Diagnostics</div>'
+    + '<table style="width:100%;border-collapse:collapse;font-size:12.5px;">'
+    + rows.map(function(r) {
+        return '<tr><td style="padding:6px 10px 6px 0;color:#5a6475;white-space:nowrap;vertical-align:top;font-weight:600;">'
+             + r[0] + '</td><td style="padding:6px 0;color:#e8edf5;word-break:break-word;white-space:pre-wrap;">'
+             + String(r[1]).replace(/&/g,'&amp;').replace(/</g,'&lt;') + '</td></tr>';
+      }).join('')
+    + '</table>'
+    + '<div style="display:flex;gap:9px;margin-top:16px;">'
+    + '<button id="diagCopy" style="flex:1;padding:9px;background:#181c22;border:1px solid #252d3a;border-radius:6px;color:#8a95a8;font-size:12px;cursor:pointer;font-family:Barlow,sans-serif;">Copy</button>'
+    + '<button id="diagClose" style="flex:1;padding:9px;background:#ff8c00;border:none;border-radius:6px;color:#000;font-size:13px;font-weight:700;cursor:pointer;font-family:\'Barlow Condensed\',sans-serif;text-transform:uppercase;">Close</button>'
+    + '</div></div>';
+  document.body.appendChild(ov);
+  ov.addEventListener('click', function(e){ if (e.target === ov) ov.remove(); });
+  ov.querySelector('#diagClose').onclick = function(){ ov.remove(); };
+  ov.querySelector('#diagCopy').onclick = function() {
+    var txt = rows.map(function(r){ return r[0] + ': ' + r[1]; }).join('\n');
+    try { navigator.clipboard.writeText(txt); this.textContent = 'Copied'; }
+    catch(e) { this.textContent = 'Copy failed'; }
+  };
+};
+
 // ── PENDING QUEUE ─────────────────────────────────────────────────────────────
 // A write that fails is held here instead of being dropped, and retried on the
 // next save, on page load, and when you click the status pill.
 function qRead()    { try { return JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]'); } catch(e) { return []; } }
 function qReadDel() { try { return JSON.parse(localStorage.getItem(DELQ_KEY)  || '[]'); } catch(e) { return []; } }
-function qWrite(a)    { try { localStorage.setItem(QUEUE_KEY, JSON.stringify(a)); } catch(e) {} }
-function qWriteDel(a) { try { localStorage.setItem(DELQ_KEY,  JSON.stringify(a)); } catch(e) {} }
+// These used to swallow a failure. If browser storage is full or blocked the
+// queue silently stays empty, the pill reads "Saved", and the row is gone --
+// the exact failure this whole file exists to prevent.
+function qWrite(a) {
+  try { localStorage.setItem(QUEUE_KEY, JSON.stringify(a)); _storageOk = true; return true; }
+  catch(e) { _storageOk = false; _storageFailed(); return false; }
+}
+function qWriteDel(a) {
+  try { localStorage.setItem(DELQ_KEY, JSON.stringify(a)); _storageOk = true; return true; }
+  catch(e) { _storageOk = false; _storageFailed(); return false; }
+}
+function _storageFailed() {
+  showAlert('This change could not be saved OR held on this computer -- browser storage is full or blocked. Copy the row down before you leave this page.', 'err', 'Diagnostics', showDiag);
+}
 
 function qAdd(row) {
   const a = qRead().filter(r => String(r.id) !== String(row.id));
   a.push(row);
-  qWrite(a);
+  const ok = qWrite(a);
   updateSavePill();
+  return ok;
 }
 function qDrop(id) {
   qWrite(qRead().filter(r => String(r.id) !== String(id)));
@@ -1054,7 +1125,28 @@ async function sbFetch(path, opts={}, _retried) {
   return ct.includes('json') ? r.json() : null;
 }
 
-function sbPost(row) {
+// A write with no session reaches the database as `anon`, and RLS rejects it
+// with "new row violates row-level security policy". The read path survives
+// that (it just returns an empty list), so a page could look signed in while
+// every save was being thrown away. Check the token before sending, not after.
+async function ensureSession() {
+  if (!_session || !_session.access_token) return false;
+  const now = Math.floor(Date.now()/1000);
+  if (_session.expires_at && _session.expires_at - 60 <= now) {
+    if (!_session.refresh_token) return false;
+    const fresh = await refreshSession(_session.refresh_token);
+    if (!fresh) return false;
+    saveSession(fresh);
+  }
+  return !!(_session && _session.access_token);
+}
+
+async function sbPost(row) {
+  if (!(await ensureSession())) {
+    const e = new Error('No signed-in session -- the write was not sent.');
+    e.status = 401; e.noSession = true;
+    throw e;
+  }
   return sbFetch('commission_orders', {
     method: 'POST',
     body: JSON.stringify(row),
@@ -1062,7 +1154,12 @@ function sbPost(row) {
   });
 }
 
-function sbDel(id) {
+async function sbDel(id) {
+  if (!(await ensureSession())) {
+    const e = new Error('No signed-in session -- the delete was not sent.');
+    e.status = 401; e.noSession = true;
+    throw e;
+  }
   return sbFetch('commission_orders?id=eq.' + encodeURIComponent(String(id)), {
     method: 'DELETE', headers: { 'Prefer':'return=minimal' }
   });
@@ -1175,17 +1272,26 @@ async function sbUpsertOrder(o) {
   try {
     await sbPost(row);
     qDrop(row.id);
+    _lastWrite = { at:new Date().toISOString(), ok:true, status:200, body:'', salesman:row.salesman };
     _inFlight--; updateSavePill();
     if (qRead().length || qReadDel().length) flushQueue(false);
     return true;
   } catch(e) {
     _inFlight--;
-    qAdd(row);
     _lastErr = (e && e.message) || '';
-    if (_permissionMsg(e)) {
-      showAlert('Not saved -- the database refused this account. The change is held on this computer. Sign out and sign in again, then click Retry.', 'err', 'Sign out', signOut);
+    _lastWrite = { at:new Date().toISOString(), ok:false,
+                   status:(e && e.status) || 0, body:_lastErr.slice(0,300), salesman:row.salesman };
+    var held = qAdd(row);
+    var tail = held ? ' The change is held on this computer.'
+                    : ' IT COULD NOT BE HELD EITHER -- copy it down before leaving this page.';
+    if (e && e.noSession) {
+      showAlert('Not saved -- this page has no signed-in session, so the write was never sent.' + tail
+                + ' Sign out and sign in again.', 'err', 'Sign out', signOut);
+    } else if (_permissionMsg(e)) {
+      showAlert('Not saved -- the database refused the write (' + ((e && e.status) || '?') + ').' + tail
+                + ' Open Diagnostics and send that screen on.', 'err', 'Diagnostics', showDiag);
     } else {
-      showAlert('Not saved -- ' + (_lastErr || 'connection failed') + '. The change is held on this computer and will be retried.', 'err', 'Retry now', () => flushQueue(true));
+      showAlert('Not saved -- ' + (_lastErr || 'connection failed') + '.' + tail, 'err', 'Retry now', () => flushQueue(true));
     }
     updateSavePill();
     return false;
@@ -1801,6 +1907,46 @@ function saveOrder() {
   renderDashboard();
 }
 
+// ── MARK SOLD HANDOFF ─────────────────────────────────────────────────────────
+// Mark Sold in the quoting tool leaves the order here and opens this page.
+// It is filled into the form rather than saved outright, so the material
+// figure gets a look before it becomes a commission record.
+const PREFILL_KEY = 'tracker_prefill';
+
+function takePrefill() {
+  var raw = null;
+  try { raw = localStorage.getItem(PREFILL_KEY); } catch(e) { return null; }
+  if (!raw) return null;
+  // Consume it immediately -- a prefill that survives a reload would reopen
+  // the form every time the page is refreshed.
+  try { localStorage.removeItem(PREFILL_KEY); } catch(e) {}
+  try { return JSON.parse(raw); } catch(e) { return null; }
+}
+
+function applyPrefill(d) {
+  if (!d) return;
+  _editId = null;
+  document.getElementById('modal-title').textContent = 'New Order  --  from quote';
+  document.getElementById('f-order').value      = d.order || '';
+  document.getElementById('f-customer').value   = d.customer || '';
+  document.getElementById('f-desc').value       = d.desc || '';
+  document.getElementById('f-material').value   = (d.material != null) ? d.material : '';
+  document.getElementById('f-commission').value = (d.commission != null) ? d.commission : '';
+  document.getElementById('f-cs').value         = (d.cs == null) ? '' : d.cs;
+  document.getElementById('f-shipdate').value   = d.shipDate || '';
+  document.getElementById('f-notes').value      = d.notes || '';
+  document.getElementById('f-matonly').checked  = !!d.matOnly;
+  var sel = document.getElementById('f-month');
+  if (sel && d.month) {
+    var has = Array.prototype.some.call(sel.options, function(o){ return o.value === d.month; });
+    sel.value = has ? d.month : CURRENT_MONTH;
+  }
+  document.getElementById('modal-overlay').classList.add('open');
+  // The order number is the one field the quote cannot supply.
+  document.getElementById('f-order').focus();
+  showAlert('Filled in from quote ' + (d.quoteId || '') + '. Add the order number and save -- nothing is recorded until you do.', 'warn');
+}
+
 // ── INIT ──────────────────────────────────────────────────────────────────────
 function startApp() {
   document.getElementById('login-screen').style.display = 'none';
@@ -1831,6 +1977,8 @@ function init() {
     if (qRead().length || qReadDel().length) {
       flushQueue(false).then(() => { renderOrders(); renderDashboard(); });
     }
+    // An order handed over by Mark Sold opens the form ready to review.
+    applyPrefill(takePrefill());
   });
 }
 
