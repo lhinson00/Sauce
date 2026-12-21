@@ -28202,13 +28202,52 @@ async function generateQuotePDF() {
       sy += 14; rowIdx2++;
     }
 
+    // ── SHED-ONLY SPEC FIGURES ────────────────────────────
+    // On a side-shed-only quote only the first two rows ever looked at the
+    // shed. Pitch, post size, post spacing and the wall list all read the
+    // main building, so an 8x8 1/12 lean-to printed as 6x6 at 4/12. Resolve
+    // the shed's own numbers once and use them for the whole page.
+    function _ftInSpec(v) {
+      var ft = Math.floor(v + 1e-6), inch = Math.round((v - ft) * 12);
+      if (inch === 12) { ft++; inch = 0; }
+      return inch ? (ft + "'-" + inch + '"') : (ft + "'");
+    }
+    var _ssSpec = null;
+    if (isShedOnly && quotedSheds.length === 1) {
+      var _z    = quotedSheds[0];
+      var _zAtt = Math.max(0, (Q2.h||0) - (parseFloat(_z.dropFt)||0));
+      var _zPit = (_z.ltPitch != null) ? (parseFloat(_z.ltPitch)||0) : 2;
+      var _zWall = (window._WALLS||[]).filter(function(w){ return w.id === _z.wall; })[0];
+      var _zIsLean = (_z.type === 'leanto');
+      _ssSpec = {
+        sc:       _z,
+        attachH:  _zAtt,
+        // Same drop the 3D model uses: attachH - width * pitch/12.
+        outerH:   _zIsLean ? Math.max(0, _zAtt - (_z.w||0) * (_zPit/12)) : _zAtt,
+        pitch:    _zIsLean ? _zPit : ((_z.gablePitch != null) ? parseFloat(_z.gablePitch) : (Q2.pitch||4)),
+        postSize: val2('st_ssPostSize') || '6x6',
+        eavePS:   (_zWall && _zWall.postSpacing) || Q2.eavePS || Q2.postSpacing || 10,
+        gablePS:  _z.gablePS || Q2.gablePS || 10
+      };
+    }
+
     // ── 1. BUILDING OVERVIEW ──────────────────────────────
     specSection(isShedOnly ? 'Side Shed Overview' : 'Building Overview');
     rowIdx2 = 0;
     if (isShedOnly && quotedSheds.length === 1) {
       var _scS = quotedSheds[0];
-      var _shS = Math.max(0, (Q2.h||0) - (_scS.dropFt||0));
-      specRow2('Dimensions', _scS.w + "' Wide  \u00D7  " + _scS.l + "' Long  \u00D7  " + _shS + "' Tall");
+      var _shS = _ssSpec ? _ssSpec.attachH : Math.max(0, (Q2.h||0) - (_scS.dropFt||0));
+      // A lean-to is not one height. It meets the building at the attach
+      // height and falls across its width at its own pitch -- print both,
+      // because the outer eave is the one a door or a vehicle has to clear.
+      var _shDim = _scS.w + "' Wide  \u00D7  " + _scS.l + "' Long";
+      if (_ssSpec && Math.abs(_ssSpec.outerH - _ssSpec.attachH) > 0.04) {
+        specRow2('Dimensions', _shDim);
+        specRow2('Height', _ftInSpec(_ssSpec.attachH) + ' at the building  \u2014  '
+                         + _ftInSpec(_ssSpec.outerH) + ' at the outer eave');
+      } else {
+        specRow2('Dimensions', _shDim + "  \u00D7  " + _shS + "' Tall");
+      }
       specRow2('Attached To', (Q2.w||'?') + "' \u00D7 " + (Q2.l||'?') + "' \u00D7 " + (Q2.h||'?') + "' Main Building");
     } else if (isShedOnly && quotedSheds.length > 1) {
       specRow2('Quoted', quotedSheds.length + ' side sheds');
@@ -28227,6 +28266,8 @@ async function generateQuotePDF() {
       specRow2('Roof Style',  'Single Slope (Monopitch)');
       specRow2('Roof Pitch',  '1/12');
       specRow2('Eave Heights', 'High: ' + (Q2.h||14) + "'  |  Low: " + Math.round(_ssLoH*10)/10 + "'");
+    } else if (_ssSpec) {
+      specRow2('Roof Pitch', _ssSpec.pitch + '/12');
     } else {
       specRow2('Roof Pitch', (Q2.pitch||4) + '/12');
     }
@@ -28264,8 +28305,15 @@ async function generateQuotePDF() {
         psMap[w] = (el&&el.value) ? el.value : (val2('st_mbPostSize')||'6x6');
       });
       var psSame = ['right','front','back'].every(function(w){ return psMap[w]===psMap['left']; });
-      specRow2('Post Size', psSame ? psMap['left'] : 'Front/Back: '+psMap.front+'  Eaves: '+psMap.left);
-      specRow2('Post Spacing', postSpacingSpecStr());
+      if (_ssSpec) {
+        specRow2('Post Size', _ssSpec.postSize);
+        specRow2('Post Spacing', (_ssSpec.eavePS === _ssSpec.gablePS)
+          ? (_ssSpec.eavePS + "' on center")
+          : ('Eaves ' + _ssSpec.eavePS + "'   |   Gables " + _ssSpec.gablePS + "'  (on center)"));
+      } else {
+        specRow2('Post Size', psSame ? psMap['left'] : 'Front/Back: '+psMap.front+'  Eaves: '+psMap.left);
+        specRow2('Post Spacing', postSpacingSpecStr());
+      }
     }
     if (!isRI && !isStud && !_multiQuoted) specRow2('Post Setting', val2('st_postsOnTop')==='Yes' ? 'On Top of Slab (Mono)' : 'In Ground');
 
@@ -28291,14 +28339,31 @@ async function generateQuotePDF() {
     rowIdx2 = 0;
     var enclL = { enclosed:'Enclosed', open:'Open', partial:'Partial — Wind Sill', roofonly:'Roof Only' };
     var wallN = window._wallLabelMap('wall');
+    if (_ssSpec) {
+      // The shed has three sides of its own -- the outer wall and two ends.
+      // Listing the main building's four walls described a building that is
+      // not being quoted.
+      var _zEncl = _ssSpec.sc.encl || 'roofonly';
+      var _zOn   = (_zEncl === 'enclosed') ? (_ssSpec.sc.enclWalls || []) : [];
+      var _zRows = [['outer','Outer Wall'], ['gable1','End Wall 1'], ['gable2','End Wall 2']];
+      _zRows.forEach(function(r) {
+        specRow2(r[1], _zOn.indexOf(r[0]) > -1 ? 'Enclosed' : 'Open');
+      });
+      if (_zEncl === 'roofonly') specRow2('Enclosure', 'Roof Only \u2014 open on all sides');
+    } else {
     (window._WALLS||[]).forEach(function(w) {
       var et = enclL[w.encl]||w.encl||'Open';
       if (w.encl==='partial' && w.partialH) et += ' ('+w.partialH+"')";
       specRow2(wallN[w.id]||w.id, et);
     });
+    }
 
     // ── 4. SIDE STRUCTURES ──────────────────────────────
-    var sheds2 = window._shedConfigs||[];
+    // On a shed-only quote the shed IS the building -- listing it again under
+    // Side Structures described it as an addition to itself.
+    var sheds2 = (window._shedConfigs||[]).filter(function(sc){
+      return !(_ssSpec && sc === _ssSpec.sc);
+    });
     if (sheds2.length) {
       specSection('Side Structures');
       rowIdx2 = 0;
@@ -28657,7 +28722,9 @@ async function generateQuotePDF() {
     try { _cust = custName || ''; } catch(e) {}
     try { _custSub = [custPhone, custCity].filter(Boolean).join('   \u00B7   '); } catch(e) {}
     try { _salesLine = [salesName, salesEmail].filter(Boolean).join('   \u00B7   '); } catch(e) {}
-    try { _dims = (Q.w || '') + "' x " + (Q.l || '') + "' x " + (Q.h || '') + "'"; } catch(e) {}
+    // Pages 1 and 2 use the shed-aware dims; page 3 was printing the main
+    // building, so one quote showed two different sizes.
+    try { _dims = dimsDisplay || ((Q.w || '') + "' x " + (Q.l || '') + "' x " + (Q.h || '') + "'"); } catch(e) {}
 
     // ── PAGE HEADER — matches page 1 ───────────────────────
     setFill(col.navy);     doc.rect(0, 0, PW, 72, 'F');
@@ -31845,7 +31912,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M396-1221';
+window.SAUCE_BUILD = 'M397-1221';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
