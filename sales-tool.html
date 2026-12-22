@@ -2904,6 +2904,43 @@ body.customer-mode #stab_specs { display: block !important; }
 // ═══════════════════════════════════════════════════════
 // STATE
 // ═══════════════════════════════════════════════════════
+window.AUTO_POST_SIZE = window.AUTO_POST_SIZE || {
+  overWidth: 40,
+  size:      '8x8',
+  revertTo:  '6x6',
+  walls:     ['left','right','front','back']
+};
+// Applies AUTO_POST_SIZE to the four wall selects. allowRevert is true only
+// when the width is being edited live -- on a quote re-load there is nothing
+// of ours to undo, we only fill in a size that should have been set already.
+// Returns the walls it changed so a caller can say so.
+window.applyAutoPostSize = function(widthFt, allowRevert) {
+  var cfg = window.AUTO_POST_SIZE || {};
+  if (!cfg.size) return [];
+  var ord = ['6x6','8x8','10x10','12x12'];
+  var tgt = ord.indexOf(cfg.size);
+  var hit = [];
+  (cfg.walls || []).forEach(function(wid) {
+    var sel = document.getElementById('st_postSize_' + wid);
+    if (!sel) return;
+    if (widthFt > cfg.overWidth) {
+      // Bump up only -- a salesman who already went to 10x10 keeps it
+      if (ord.indexOf(sel.value) < tgt) {
+        hit.push(wid + ' ' + sel.value + ' -> ' + cfg.size);
+        sel.value = cfg.size; sel._autoSized = true;
+      }
+    } else if (allowRevert && sel._autoSized) {
+      // Undo our own bump when the width drops back, never his own pick
+      if (sel.value === cfg.size) { hit.push(wid + ' ' + cfg.size + ' -> ' + (cfg.revertTo || '6x6')); sel.value = cfg.revertTo || '6x6'; }
+      sel._autoSized = false;
+    }
+  });
+  if (hit.length && typeof syncMbPostSize === 'function') syncMbPostSize();
+  return hit;
+};
+
+// Posts auto-size by building width. overWidth is exclusive -- a 40' building
+// stays 6x6, 42' and up goes 8x8. Change these, not the code in setDim().
 var Q = { w:40, l:60, h:14, pitch:4, oh:18, soffit:true, postSpacing:10, eavePS:10, gablePS:10, truss:'Wood', frameType:'post', roofColor:'Black', roofStyle:'gable' };
 // Step-down section — zero impact when inactive
 window._stepSection = { active: false, length: 30, height: 12 };
@@ -4925,6 +4962,7 @@ function setDim(k,v){
         if (lvlHint) lvlHint.textContent = "Auto on buildings > 40' wide";
       }
     }
+    applyAutoPostSize(Q.w, true);
   }
   updateStepLabel();
   if(k==='l') applySuggestedSpacingIfNeeded();
@@ -12253,6 +12291,16 @@ function restoreConfig(cfg) {
           if (el) el.value = sf.mbPostSize;
         });
       }
+      // A wide quote saved at 6x6 had the auto-size missed -- correct it on the
+      // way back in. Bump-up only, so a saved 10x10 is left alone, and no revert
+      // on re-load: a narrow quote's sizes are whatever he saved them as.
+      try {
+        var _apsHit = window.applyAutoPostSize(((cfg.Q || {}).w) || 0, false);
+        if (_apsHit.length) {
+          window._autoPostBumped = _apsHit;
+          console.log('[posts] auto-sized on re-load: ' + _apsHit.join(', '));
+        } else { window._autoPostBumped = null; }
+      } catch(e) {}
       _sv('st_postsOnTop',sf.postsOnTop);
       _sv('st_postBaseType',sf.postBaseType);
       _sv('st_eavePS',    sf.eavePS);
@@ -32367,7 +32415,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M428-1222';
+window.SAUCE_BUILD = 'M430-1222';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
