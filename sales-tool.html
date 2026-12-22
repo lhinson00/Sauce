@@ -32367,7 +32367,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M424-1222';
+window.SAUCE_BUILD = 'M428-1222';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -77136,12 +77136,72 @@ window.buildContractLines = function(typeKey) {
            .concat([oh()]).join(' -- '));
   });
 
-  sheds.filter(function(x){ return x.type === 'leanto'; }).forEach(function(sd){
+  // Wraps were filtered out entirely -- only 'leanto' and 'gable' were ever
+  // described, so a wrap-around porch and its return leg never reached the
+  // contract. A wrap is a side shed that turns a corner, so it takes the same
+  // line with the leg spelled out.
+  function _isWrap(t){ return t === 'wrap' || t === 'wrap3' || t === 'wrap4'; }
+  function _legWall(sd){
+    // Matches the renderer: cw turns toward left/front, ccw toward right/back.
+    if (sd.wall === 'front' || sd.wall === 'back')
+      return (sd.wrapDir === 'cw') ? 'left' : 'right';
+    return (sd.wrapDir === 'cw') ? 'front' : 'back';
+  }
+  function _wallWord(id){
+    try { if (typeof window.wallLabel === 'function') return window.wallLabel(id, 'end'); } catch(e) {}
+    return id;
+  }
+  // Total run of a wrap, measured down the middle of the porch so the hip
+  // corner is counted once -- 50 across the back + 20 down the side skips the
+  // 10' corner the porch actually turns. Same geometry shedConcreteSqft uses
+  // for area (this run x the porch depth is that area), so the contract and
+  // the concrete can never disagree.
+  function _runFt(sd){
+    var w = sd.w || 0, l = sd.l || 0, Qw = Q.w || 0, Ql = Q.l || 0;
+    if (sd.type === 'wrap4') return 2 * (Qw + Ql) + 4 * w;
+    if (sd.type === 'wrap3') {
+      return (sd.wall === 'left' || sd.wall === 'right')
+        ? (2 * l + Qw)
+        : (l + 2 * Ql + 2 * w);
+    }
+    if (sd.type === 'wrap') {
+      var lg = parseFloat(sd.wrapLeg) || 0;
+      return lg ? (l + lg + w) : l;
+    }
+    return l;
+  }
+
+  sheds.filter(function(x){ return x.type === 'leanto' || _isWrap(x.type); }).forEach(function(sd){
     var _sh = Math.max(0, (Q.h || 0) - (sd.dropFt || 0));
+    var _wrap = _isWrap(sd.type);
+    var _noun = _wrap ? 'wrap-around side shed' : 'side shed';
+    var _run = _wrap ? _runFt(sd) : (sd.l || 0);
     var b = [_shedOnly
-      ? ('(1) ' + sd.w + 'x' + sd.l + 'x' + _sh + ' side shed attached to '
+      ? ('(1) ' + sd.w + 'x' + _run + 'x' + _sh + ' ' + _noun + ' attached to '
          + Q.w + 'x' + Q.l + 'x' + Q.h + ' main building')
-      : ('(1) ' + sd.w + 'x' + sd.l + ' side shed')];
+      : ('(1) ' + sd.w + 'x' + _run + ' ' + _noun)];
+    if (_wrap) {
+      // Say where it starts and how much run it covers once the leg is counted
+      // -- the yard sets it out from the attachment, and the total is what the
+      // trim and metal are ordered against.
+      b.push((sd.l || 0) + "' attached to the " + _wallWord(sd.wall));
+      if (sd.type === 'wrap4') {
+        b.push('wrapping all four sides');
+        b.push(_run + "' total run including the wrap");
+      } else {
+        var _lg = parseFloat(sd.wrapLeg) || 0;
+        if (_lg > 0) {
+          b.push(_lg + "' return leg down the " + _wallWord(_legWall(sd)));
+          b.push(_run + "' total run including the wrap");
+          var _lps = (sd.wrapLegPS != null && sd.wrapLegPS !== '') ? parseFloat(sd.wrapLegPS) : null;
+          if (_lps && _lps !== (sd.gablePS || 10)) b.push("leg posts " + _lps + "' O/C");
+        }
+      }
+    }
+    // A dropped shed hangs below the main eave. The crew sets it to that
+    // height, so the contract has to carry it -- it was computed for the
+    // shed-only wording and then thrown away on every other quote.
+    if ((sd.dropFt || 0) > 0) b.push(sd.dropFt + "' drop, attached at " + _sh + "'");
     var run = wallLen(sd.wall), over = (sd.l || 0) - run;
     if (over > 0) b.push("covering " + run + "' eave of main building and " + over
                          + "' eave of " + (ext ? 'gable extension' : 'extension'));
