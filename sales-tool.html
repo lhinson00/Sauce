@@ -30340,6 +30340,54 @@ function generatePostLayout(quiet) {
         else{doc.setFillColor(255);doc.rect(px-PR,py-PR,PR*2,PR*2,'FD');}
     });
 
+    // ── interior walls and stall posts ─────────────────────────────────────
+    // Drawn from what the interior designer stored and nothing more: a wall is
+    // its two endpoints, a stall post is its own x,y. No intermediate posts are
+    // invented -- the material list counts those, the sheet doesn't guess them.
+    var _iwTags = [];
+    (function(){
+        var list = [];
+        try { list = (window.SauceInterior && window.SauceInterior.list()) || []; } catch(e) {}
+        list.forEach(function(w, i){
+            var g = w.seg; if (!g) return;
+            var tag = 'IW-' + (i+1);
+            var ax=TX(g.x1*12), ay=TY(g.y1*12), bx=TX(g.x2*12), by=TY(g.y2*12);
+            doc.setDrawColor(0);
+            if (w.frame === 'stud') { doc.setLineWidth(0.9); doc.setLineDashPattern([4,2.5],0); }
+            else                    { doc.setLineWidth(1.4); doc.setLineDashPattern([],0); }
+            doc.line(ax,ay,bx,by);
+            doc.setLineDashPattern([],0);
+            // End posts only on a post-framed divider -- that is what it carries.
+            if (w.frame !== 'stud') {
+                doc.setLineWidth(0.45); doc.setFillColor(255);
+                doc.rect(ax-PR,ay-PR,PR*2,PR*2,'FD');
+                doc.rect(bx-PR,by-PR,PR*2,PR*2,'FD');
+            }
+            var mx=(ax+bx)/2, my=(ay+by)/2;
+            var lb = tag + '  ' + (w.frame==='stud' ? 'STUD' : 'POST') + '  ' + FX(g.len*12);
+            doc.setFontSize(6.6); doc.setFont('helvetica','bold');
+            var tw=doc.getTextWidth(lb);
+            doc.setFillColor(255); doc.rect(mx-tw/2-3, my-8.5, tw+6, 9, 'F');
+            doc.setTextColor(0); doc.text(lb, mx, my-2, {align:'center'});
+            _iwTags.push({ tag:tag, frame:(w.frame==='stud'?'STUD':'POST'), seg:g,
+                           sides:w.sides, posts:w.posts });
+        });
+    })();
+    var _spTags = [];
+    (function(){
+        var sp = window._stallPosts || [];
+        sp.forEach(function(q, i){
+            if (q == null || q.x == null || q.y == null) return;
+            var px=TX(+q.x*12), py=TY(+q.y*12), R=PR+0.6;
+            doc.setDrawColor(0); doc.setLineWidth(0.7); doc.setFillColor(70);
+            doc.rect(px-R,py-R,R*2,R*2,'FD');
+            var lb='SP-'+(i+1);
+            doc.setFontSize(6.2); doc.setFont('helvetica','bold');
+            doc.setTextColor(0); doc.text(lb, px+R+2, py+2);
+            _spTags.push({ tag:lb, x:+q.x, y:+q.y, size:q.size||'6x6' });
+        });
+    })();
+
     function dimH(y, vals, extTo, big, out){
         var _out=(out<0||out>0)?out:-1, _last=-1e9;
         var x1=TX(vals[0]), x2=TX(vals[vals.length-1]);
@@ -30512,6 +30560,52 @@ function generatePostLayout(quiet) {
         doc.text('POST',lx+10,ly);
         doc.setFillColor(30);doc.rect(lx+42,ly-5,6.2,6.2,'F');
         doc.text('JAMB POST',lx+52,ly);
+        if (_spTags.length) {
+            doc.setFillColor(70);doc.setDrawColor(0);doc.setLineWidth(0.7);
+            doc.rect(lx+108,ly-5,6.2,6.2,'FD');
+            doc.text('STALL POST',lx+118,ly);
+        }
+        // Interior walls and stall posts, located off the facing gable and the
+        // left eave -- the two datums the rest of the sheet dimensions from.
+        if (_iwTags.length || _spTags.length) {
+            var sx = lx + 190;
+            var _room = Math.max(90, (tbX - 224) - sx - 10);   // stop short of the disclaimer
+            var _colW = Math.min(150, _room);
+            var _cols = Math.max(1, Math.floor(_room / _colW));
+            var _rows = 7;
+            doc.setFont('helvetica','bold');doc.setFontSize(6.5);doc.setTextColor(90);
+            doc.text('INTERIOR LAYOUT',sx,ly-6);
+            doc.setFont('helvetica','normal');doc.setFontSize(5.4);doc.setTextColor(120);
+            doc.text('walls off facing gable  |  posts x / y', sx + 72, ly-6);
+            doc.setFont('helvetica','normal');doc.setFontSize(6.2);doc.setTextColor(0);
+            var _n = 0, _over = 0;
+            function _put(t){
+                if (_n >= _cols * _rows) { _over++; return; }
+                var c = Math.floor(_n / _rows), r = _n % _rows;
+                // Trim rather than run into the next column
+                while (t.length > 8 && doc.getTextWidth(t) > _colW - 6) t = t.slice(0, -1);
+                doc.text(t, sx + c*_colW, ly + r*8);
+                _n++;
+            }
+            function _putOverflow(){
+                if (!_over) return;
+                var c = Math.min(_cols-1, Math.floor(_n / _rows));
+                doc.text('+ ' + _over + ' more on the plan', sx + c*_colW, ly + (_rows-1)*8 + 8);
+            }
+            _iwTags.forEach(function(w){
+                var g = w.seg;
+                var runsX = Math.abs(g.y2-g.y1) < 0.01;
+                var off = runsX ? g.y1 : g.x1;
+                var from = runsX ? 'off facing gable' : 'off left eave';
+                _put(w.tag + '  ' + w.frame + '  ' + FX(g.len*12) + '  @ ' + FX(off*12)
+                     + (runsX ? '' : ' (eave)')
+                     + (w.frame === 'POST' && w.sides === 0 ? '  posts only' : ''));
+            });
+            _spTags.forEach(function(q){
+                _put(q.tag + '  ' + q.size + '  @ ' + FX(q.x*12) + ' / ' + FX(q.y*12));
+            });
+            _putOverflow();
+        }
         var hasDoors=Object.keys(doorLabels).length>0;
         if(hasDoors){
             doc.setFont('helvetica','bold');doc.setFontSize(6.5);doc.setTextColor(90);
@@ -32482,7 +32576,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M433-1223';
+window.SAUCE_BUILD = 'M438-1223';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
