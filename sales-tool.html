@@ -4770,12 +4770,15 @@ function updateStripFromLocalCalc() {
       if (grand > 0) tot.classList.add('highlight'); else tot.classList.remove('highlight');
       // Red total if this variant has any unpriced SKUs, or any that priced at
       // nothing -- both mean the figure on the strip is short by a real line.
-      if (_variantHasMissing[v.forcedType] || _variantHasZero[v.forcedType]) {
+      var _gaps = window._gapsFor(v.forcedType);
+      if (_variantHasMissing[v.forcedType] || _variantHasZero[v.forcedType] || _gaps.length) {
         tot.style.color = '#ef4444';
         tot.style.fontWeight = '900';
-        tot.title = _variantHasMissing[v.forcedType]
-          ? 'Some SKUs have no price on file — this total is incomplete.'
-          : 'Some lines priced at $0.00 — this total is short.';
+        tot.title = _gaps.length
+          ? ('Roof metal missing from this quote:\n' + _gaps.join('\n'))
+          : (_variantHasMissing[v.forcedType]
+              ? 'Some SKUs have no price on file — this total is incomplete.'
+              : 'Some lines priced at $0.00 — this total is short.');
       } else {
         tot.style.color = '';
         tot.style.fontWeight = '';
@@ -4875,7 +4878,17 @@ function updateStripFromLocalCalc() {
 
   try { if (window.refreshLaborPanel) window.refreshLaborPanel(); } catch(e) {}
 }
+// The six priced options split into steel-trussed and wood-trussed. A gap
+// found while costing one must not show against another.
+window._gapsFor = function(variantKey) {
+  var wantSteel = (variantKey === 'steel');
+  return (window._MAT_GAPS || [])
+    .filter(function(g) { return (g.truss === 'Steel') === wantSteel; })
+    .map(function(g) { return g.msg; });
+};
+
 function triggerBuild() {
+  window._MAT_GAPS = [];   // roof the list could not figure, collected per build
   // Always sync hidden color selects from JS vars before building
   // This guards against mobile DOM resets between restoreConfig and build
   // Color selects synced via syncRendererColors() in onColorCodeChange
@@ -17645,6 +17658,24 @@ function applyVoiceQuote(parsed, overlay) {
         // shed end caps draw one; the hip corner of a wrap and the wrap leg
         // never did, so those runs ended on a raw cut edge. Same band depth the
         // end caps use, so the trim line carries round the corner unbroken.
+// Which end of a shed run turns the corner as a hip. End 1 is the -z end on an
+// eave wall and the -x end on a gable wall; end 2 is the far end. cw turns at
+// end 1, ccw at end 2, and wrap3/wrap4 turn at both. A hip has no gable, so
+// that end gets no end cap and no rake line -- the roof carries on round.
+window._wrapHipEnds = function(sc) {
+  if (!sc) return { e1:false, e2:false };
+  if (sc.type === 'wrap3' || sc.type === 'wrap4') return { e1:true, e2:true };
+  if (sc.type !== 'wrap') return { e1:false, e2:false };
+  if (!(parseFloat(sc.wrapLeg) || 0)) return { e1:false, e2:false };
+  return (sc.wrapDir === 'cw') ? { e1:true, e2:false } : { e1:false, e2:true };
+};
+
+// A hip cap, the folded trim that covers the joint between the two roof planes.
+// It used to be a one-pixel line in the trim colour, which on a black roof with
+// black trim was invisible -- the hip was there in the geometry and could not be
+// seen. This lays a narrow strip along the hip, lifted clear of both planes and
+// shaded lighter so it reads whatever the roof colour is.
+window.HIP_CAP = window.HIP_CAP || { widthIn: 10, liftIn: 1.5, lighten: 48 };
         window.SKIRT_JC_DEEP = (window.SKIRT_JC_DEEP != null) ? window.SKIRT_JC_DEEP : 0.0141;
         window._addSkirtJC = function(plane, fixedC, lo, hi, yBot, outSign, trimName) {
             var _d = window.SKIRT_JC_DEEP;
@@ -21915,40 +21946,41 @@ window._gridHex = function(v) {
                 var _SEAM = window.SHED_SEAM || (window.SHED_SEAM = {});
                 if (_SEAM.tuck === undefined) _SEAM.tuck = 0.02;
                 if (_SEAM.lift === undefined) _SEAM.lift = 0.004;
+                var _hipE = window._wrapHipEnds(sc);
                 var _rTuck = _SEAM.tuck, _rLift = _SEAM.lift;
                 if (wall === 'left') {
                     oX = -sw / 2 - sW - ohW; aX = -sw / 2; _ltFramingEave(oX, aX);
                     grps.shed.add(mkQ([oX, outerH - .01, sL / 2 + _sco + ohL, aX + _rTuck, attachH + _rLift, sL / 2 + _sco + ohL, aX + _rTuck, attachH + _rLift, -sL / 2 + _sco - ohL, oX, outerH - .01, -sL / 2 + _sco - ohL], mSh));
                     addShedRoofRibs('left', oX, aX, null, null, outerH, attachH, sL, _sco, ohL, ohW, shedRoofHex, grps.shed);
                     grps.shed.add(mkL([new THREE.Vector3(oX, outerH, -sL / 2 + _sco - ohL), new THREE.Vector3(oX, outerH, sL / 2 + _sco + ohL)], mHip));
-                    grps.shed.add(mkL([new THREE.Vector3(oX, outerH, -sL / 2 + _sco - ohL), new THREE.Vector3(aX, attachH, -sL / 2 + _sco - ohL)], mHip));
-                    grps.shed.add(mkL([new THREE.Vector3(oX, outerH, sL / 2 + _sco + ohL), new THREE.Vector3(aX, attachH, sL / 2 + _sco + ohL)], mHip));
-                    if (_ltRake) { _ltRkF([oX, outerH, -sL/2+_sco-ohL], [aX, attachH, -sL/2+_sco-ohL]); _ltRkF([oX, outerH, sL/2+_sco+ohL], [aX, attachH, sL/2+_sco+ohL]); }
+                    if (!_hipE.e1) grps.shed.add(mkL([new THREE.Vector3(oX, outerH, -sL / 2 + _sco - ohL), new THREE.Vector3(aX, attachH, -sL / 2 + _sco - ohL)], mHip));
+                    if (!_hipE.e2) grps.shed.add(mkL([new THREE.Vector3(oX, outerH, sL / 2 + _sco + ohL), new THREE.Vector3(aX, attachH, sL / 2 + _sco + ohL)], mHip));
+                    if (_ltRake) { if(!_hipE.e1) _ltRkF([oX, outerH, -sL/2+_sco-ohL], [aX, attachH, -sL/2+_sco-ohL]); if(!_hipE.e2) _ltRkF([oX, outerH, sL/2+_sco+ohL], [aX, attachH, sL/2+_sco+ohL]); }
                 } else if (wall === 'right') {
                     oX = sw / 2 + sW + ohW; aX = sw / 2; _ltFramingEave(oX, aX);
                     grps.shed.add(mkQ([oX, outerH - .01, -sL / 2 + _sco - ohL, aX - _rTuck, attachH + _rLift, -sL / 2 + _sco - ohL, aX - _rTuck, attachH + _rLift, sL / 2 + _sco + ohL, oX, outerH - .01, sL / 2 + _sco + ohL], mSh));
                     addShedRoofRibs('right', oX, aX, null, null, outerH, attachH, sL, _sco, ohL, ohW, shedRoofHex, grps.shed);
                     grps.shed.add(mkL([new THREE.Vector3(oX, outerH, -sL / 2 + _sco - ohL), new THREE.Vector3(oX, outerH, sL / 2 + _sco + ohL)], mHip));
-                    grps.shed.add(mkL([new THREE.Vector3(oX, outerH, -sL / 2 + _sco - ohL), new THREE.Vector3(aX, attachH, -sL / 2 + _sco - ohL)], mHip));
-                    grps.shed.add(mkL([new THREE.Vector3(oX, outerH, sL / 2 + _sco + ohL), new THREE.Vector3(aX, attachH, sL / 2 + _sco + ohL)], mHip));
-                    if (_ltRake) { _ltRkF([oX, outerH, -sL/2+_sco-ohL], [aX, attachH, -sL/2+_sco-ohL]); _ltRkF([oX, outerH, sL/2+_sco+ohL], [aX, attachH, sL/2+_sco+ohL]); }
+                    if (!_hipE.e1) grps.shed.add(mkL([new THREE.Vector3(oX, outerH, -sL / 2 + _sco - ohL), new THREE.Vector3(aX, attachH, -sL / 2 + _sco - ohL)], mHip));
+                    if (!_hipE.e2) grps.shed.add(mkL([new THREE.Vector3(oX, outerH, sL / 2 + _sco + ohL), new THREE.Vector3(aX, attachH, sL / 2 + _sco + ohL)], mHip));
+                    if (_ltRake) { if(!_hipE.e1) _ltRkF([oX, outerH, -sL/2+_sco-ohL], [aX, attachH, -sL/2+_sco-ohL]); if(!_hipE.e2) _ltRkF([oX, outerH, sL/2+_sco+ohL], [aX, attachH, sL/2+_sco+ohL]); }
                 } else if (wall === 'front') {
                     aZ = _stepFaceZ !== null ? _stepFaceZ : -sl / 2;
                     oZ = aZ - sW - ohW; _ltFramingGable(oZ, aZ);
                     grps.shed.add(mkQ([sL / 2 + _sco + ohL, outerH - .01, oZ, sL / 2 + _sco + ohL, attachH + _rLift, aZ + _rTuck, -sL / 2 + _sco - ohL, attachH + _rLift, aZ + _rTuck, -sL / 2 + _sco - ohL, outerH - .01, oZ], mSh));
                     addShedRoofRibs('front', null, null, oZ, aZ, outerH, attachH, sL, _sco, ohL, ohW, shedRoofHex, grps.shed);
                     grps.shed.add(mkL([new THREE.Vector3(-sL / 2 + _sco - ohL, outerH, oZ), new THREE.Vector3(sL / 2 + _sco + ohL, outerH, oZ)], mHip));
-                    grps.shed.add(mkL([new THREE.Vector3(-sL / 2 + _sco - ohL, outerH, oZ), new THREE.Vector3(-sL / 2 + _sco - ohL, attachH, aZ)], mHip));
-                    grps.shed.add(mkL([new THREE.Vector3(sL / 2 + _sco + ohL, outerH, oZ), new THREE.Vector3(sL / 2 + _sco + ohL, attachH, aZ)], mHip));
-                    if (_ltRake) { _ltRkF([-sL/2+_sco-ohL, outerH, oZ], [-sL/2+_sco-ohL, attachH, aZ]); _ltRkF([sL/2+_sco+ohL, outerH, oZ], [sL/2+_sco+ohL, attachH, aZ]); }
+                    if (!_hipE.e1) grps.shed.add(mkL([new THREE.Vector3(-sL / 2 + _sco - ohL, outerH, oZ), new THREE.Vector3(-sL / 2 + _sco - ohL, attachH, aZ)], mHip));
+                    if (!_hipE.e2) grps.shed.add(mkL([new THREE.Vector3(sL / 2 + _sco + ohL, outerH, oZ), new THREE.Vector3(sL / 2 + _sco + ohL, attachH, aZ)], mHip));
+                    if (_ltRake) { if(!_hipE.e1) _ltRkF([-sL/2+_sco-ohL, outerH, oZ], [-sL/2+_sco-ohL, attachH, aZ]); if(!_hipE.e2) _ltRkF([sL/2+_sco+ohL, outerH, oZ], [sL/2+_sco+ohL, attachH, aZ]); }
                 } else {
                     oZ = sl / 2 + sW + ohW; aZ = sl / 2; _ltFramingGable(oZ, aZ);
                     grps.shed.add(mkQ([-sL / 2 + _sco - ohL, outerH - .01, oZ, -sL / 2 + _sco - ohL, attachH + _rLift, aZ - _rTuck, sL / 2 + _sco + ohL, attachH + _rLift, aZ - _rTuck, sL / 2 + _sco + ohL, outerH - .01, oZ], mSh));
                     addShedRoofRibs('back', null, null, oZ, aZ, outerH, attachH, sL, _sco, ohL, ohW, shedRoofHex, grps.shed);
                     grps.shed.add(mkL([new THREE.Vector3(-sL / 2 + _sco - ohL, outerH, oZ), new THREE.Vector3(sL / 2 + _sco + ohL, outerH, oZ)], mHip));
-                    grps.shed.add(mkL([new THREE.Vector3(-sL / 2 + _sco - ohL, outerH, oZ), new THREE.Vector3(-sL / 2 + _sco - ohL, attachH, aZ)], mHip));
-                    grps.shed.add(mkL([new THREE.Vector3(sL / 2 + _sco + ohL, outerH, oZ), new THREE.Vector3(sL / 2 + _sco + ohL, attachH, aZ)], mHip));
-                    if (_ltRake) { _ltRkF([-sL/2+_sco-ohL, outerH, oZ], [-sL/2+_sco-ohL, attachH, aZ]); _ltRkF([sL/2+_sco+ohL, outerH, oZ], [sL/2+_sco+ohL, attachH, aZ]); }
+                    if (!_hipE.e1) grps.shed.add(mkL([new THREE.Vector3(-sL / 2 + _sco - ohL, outerH, oZ), new THREE.Vector3(-sL / 2 + _sco - ohL, attachH, aZ)], mHip));
+                    if (!_hipE.e2) grps.shed.add(mkL([new THREE.Vector3(sL / 2 + _sco + ohL, outerH, oZ), new THREE.Vector3(sL / 2 + _sco + ohL, attachH, aZ)], mHip));
+                    if (_ltRake) { if(!_hipE.e1) _ltRkF([-sL/2+_sco-ohL, outerH, oZ], [-sL/2+_sco-ohL, attachH, aZ]); if(!_hipE.e2) _ltRkF([sL/2+_sco+ohL, outerH, oZ], [sL/2+_sco+ohL, attachH, aZ]); }
                 }
             }
 
@@ -22161,6 +22193,37 @@ window._gridHex = function(v) {
                                        oX,outerH-.01,oZ], mSh));
                     var mHR = new THREE.LineBasicMaterial({color:pc(trimColorName)});
                     grps.shed.add(mkL([new THREE.Vector3(bX,attachH,bZ),new THREE.Vector3(oX,outerH,oZ)],mHR));
+                    // The hip cap. The line above is one pixel of trim colour, which on
+                    // a black roof with black trim cannot be seen at all -- the hip was
+                    // built correctly and still looked like nothing was there. A real
+                    // cap is a folded piece of trim standing proud of both planes, so
+                    // draw it: a strip down the hip, lifted clear and shaded lighter.
+                    (function(){
+                        var HC = window.HIP_CAP || {};
+                        var halfW = ((HC.widthIn != null ? HC.widthIn : 10) / 24) * Sc;
+                        var lift  = ((HC.liftIn  != null ? HC.liftIn  : 1.5) / 12) * Sc;
+                        var lg    = (HC.lighten  != null ? HC.lighten  : 48);
+                        var dx = oX - bX, dz = oZ - bZ;
+                        var len = Math.sqrt(dx*dx + dz*dz) || 1;
+                        var px = -dz / len, pz = dx / len;          // perpendicular, in plan
+                        var hx = pc(trimColorName);
+                        var cr = Math.min(255, ((hx>>16)&0xff) + lg);
+                        var cg = Math.min(255, ((hx>>8)&0xff)  + lg);
+                        var cb = Math.min(255, (hx&0xff)       + lg);
+                        var mCap  = new THREE.MeshBasicMaterial({color:(cr<<16)|(cg<<8)|cb, side:THREE.DoubleSide});
+                        var mCapD = new THREE.MeshBasicMaterial({color:hx, side:THREE.DoubleSide});
+                        var y0 = attachH + lift, y1 = outerH + lift;
+                        // two faces meeting on the ridge line, so it catches the eye
+                        // from either side the way a folded cap does
+                        grps.shed.add(mkQ([bX - px*halfW, y0 - lift*0.5, bZ - pz*halfW,
+                                           bX,            y0,            bZ,
+                                           oX,            y1,            oZ,
+                                           oX - px*halfW, y1 - lift*0.5, oZ - pz*halfW], mCap));
+                        grps.shed.add(mkQ([bX,            y0,            bZ,
+                                           bX + px*halfW, y0 - lift*0.5, bZ + pz*halfW,
+                                           oX + px*halfW, y1 - lift*0.5, oZ + pz*halfW,
+                                           oX,            y1,            oZ], mCapD));
+                    })();
                     // Skirt on the outer corner diagonal — corner square fill, ribbed
                     if (!sc.noSkirt && sc.frameStyle !== 'timber' && (sc.encl === 'roofonly' || sc.encl === 'open')) {
                         var _wHexC = pc(wallColorName);
@@ -32684,7 +32747,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M450-1223';
+window.SAUCE_BUILD = 'M455-1224';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -47627,6 +47690,18 @@ window.SauceMaterials.calcBarnDoors = function() {
 // SKU: T9PW (painted 29ga), T6PW (26ga), T9GA (galvalume), P6PW (PBR) + length in inches
 
 window.SauceMaterials.calcRoofMetal = function(Q, shedCfgs) {
+  // Roof that the list could not figure. A chart with no row for a width used
+  // to return null and the panels were skipped without a word, so a building
+  // could be quoted with a roof on the drawing and no metal on the order.
+  // Anything recorded here turns the total red and prints above it.
+  function _noteGap(msg) {
+    if (!window._MAT_GAPS) window._MAT_GAPS = [];
+    var entry = { truss: (Q.truss === 'Steel' ? 'Steel' : 'Wood'), msg: msg };
+    for (var i = 0; i < window._MAT_GAPS.length; i++) {
+      if (window._MAT_GAPS[i].truss === entry.truss && window._MAT_GAPS[i].msg === msg) return;
+    }
+    window._MAT_GAPS.push(entry);
+  }
 
   var metalType = normalizeMetalType((document.getElementById('st_roofMetal')||{}).value || 'Tuff-Rib 29ga');
   var skuPrefix = getColoredSkuPrefix(metalType, 'roof');
@@ -47812,9 +47887,13 @@ window.SauceMaterials.calcRoofMetal = function(Q, shedCfgs) {
     ].filter(function(item){ if (item.description.indexOf('Snoot') !== -1 && Q.noSnoot) return false; return true; });
   }
   // ─────────────────────────────────────────────────────────────────────────
+  function _gxFullWidth(sc) {
+    var w = parseFloat(sc.l);                 // sc.l is the extension's width across
+    return !isFinite(w) || Math.abs(w - Q.w) < 0.01;
+  }
   var gableExtDepth = 0;
   (shedCfgs||[]).forEach(function(sc) {
-    if (isGableGableAttached(sc) && sc.w) gableExtDepth += sc.w;
+    if (isGableGableAttached(sc) && sc.w && _gxFullWidth(sc)) gableExtDepth += sc.w;
   });
 
   var ohFt = Q.oh / 12;
@@ -47913,12 +47992,27 @@ window.SauceMaterials.calcRoofMetal = function(Q, shedCfgs) {
           addPanel(extMetalLen, Math.ceil((sc.l + ohFtG + Q.w/2) / 3) * 2, 'ext');
         }
       }
-      // Gable-attached: panels already included in main building run (gableExtDepth above)
+      // Gable-attached and full width: the panels ride in the main run above,
+      // same length as the building's own. Narrower: its own span, so its own
+      // panel length, and its own count off the depth it projects.
+      else if (!_gxFullWidth(sc)) {
+        var _gxLen = getMetalLen(sc.l, Q.truss, Q.oh, Q.pitch);
+        if (_gxLen) {
+          addPanel(_gxLen, Math.ceil(sc.w / 3) * 2, 'ext');
+        } else {
+          _noteGap('Gable extension ' + sc.l + "' wide — no roof panel length on file for that width.");
+        }
+      }
       return;
     }
 
     var ssLen = getSSMetalLen(sc.w, Q.truss, Q.oh);
-    if (!ssLen) return;
+    if (!ssLen) {
+      _noteGap('Side shed ' + sc.w + "' wide — no "
+        + (Q.truss === 'Steel' ? 'steel' : 'wood') + " shed truss at that width. "
+        + 'Its roof metal is not on this list.');
+      return;
+    }
     var ssAdder = 0;
     // Wood: any eave-wall shed (leanto/wrap/wrap3) with no drop → shed roof metal +10"
     if (Q.truss === 'Wood' &&
@@ -67457,6 +67551,26 @@ window.openMaterialsModal = function(initialTab) {
 
       if (cat === _mftCat && !_mftDrawn) _drawMftRow();
     });
+
+    // Not-figured banner — the loudest of the three, because the line is not
+    // merely mispriced, it is absent: nothing on the list to notice.
+    var _listGaps = window._gapsFor(activeKey);
+    if (_listGaps.length > 0) {
+      var gapBanner = document.createElement('div');
+      gapBanner.style.cssText = 'display:flex;align-items:flex-start;gap:10px;background:rgba(239,68,68,.18);border:1px solid rgba(239,68,68,.6);border-radius:8px;padding:10px 14px;margin:10px 0;';
+      var gapIcon = document.createElement('div');
+      gapIcon.style.cssText = 'font-size:16px;line-height:1;margin-top:1px;flex-shrink:0;color:#ef4444;font-weight:900;';
+      gapIcon.textContent = '!';
+      var gapText = document.createElement('div');
+      gapText.style.cssText = 'font-size:11px;color:#ef4444;';
+      gapText.innerHTML = '<strong style="font-weight:800;">Roof metal not figured</strong> — this list is missing material.<br>'
+        + '<span style="color:#f87171;font-size:10px;">'
+        + _listGaps.map(function(g){ return g.replace(/</g,'&lt;'); }).join('<br>')
+        + '</span>';
+      gapBanner.appendChild(gapIcon);
+      gapBanner.appendChild(gapText);
+      body.appendChild(gapBanner);
+    }
 
     // Missing price banner — shown above grand total if any SKUs had no price
     if (_missingPrices.length > 0) {
