@@ -4453,6 +4453,20 @@ function updateStripFromLocalCalc() {
 
   // Helper: materials subtotal for a variant
   var _missingSkuSet = {}; // deduped set of SKUs with no price — shared across all variants
+  // Customer totals finish on a round figure. The difference rides inside MFT,
+  // which is already a percentage uplift folded into the Material line, so every
+  // column still adds to the total and no new line appears on the quote. Tax is
+  // charged on bare material, so it does not move. Adjustable; enabled:false off.
+  window.PRICE_ROUNDING = window.PRICE_ROUNDING || { enabled: true, increment: 10 };
+  window._roundDelta = window._roundDelta || {};   // forcedType -> dollars added
+  // Done in whole cents. Rounding the float can jump a whole increment on a
+  // figure that is really exact (2847.9999999).
+  window._roundUpTo = function(amount, incDollars) {
+    var inc = Math.round((incDollars || 0) * 100);
+    if (!(inc > 0)) return amount;
+    var cents = Math.round(amount * 100);
+    return (Math.ceil(cents / inc) * inc) / 100;
+  };
   var _variantHasMissing = {}; // per-variant flag: forcedType -> true if any SKU is unpriced
   // A SKU the book carries but prices at nothing is the quieter version of the
   // same fault: the line is on the quote and contributes no money. It gets the
@@ -4738,6 +4752,16 @@ function updateStripFromLocalCalc() {
     var _promo    = (window.SaucePromo ? window.SaucePromo.forTotal(grand, v.forcedType) : null);
     var _promoAmt = _promo ? _promo.amount : 0;
     if (_promoAmt > 0) grand = grand - _promoAmt;
+    // Round last, so the figure actually quoted is the round one. The promotion
+    // and every line above it keep the values they were calculated at.
+    var _RD = window.PRICE_ROUNDING || {};
+    var _rdDelta = 0;
+    if (_RD.enabled && grand > 0) {
+      var _rounded = window._roundUpTo(grand, _RD.increment);
+      _rdDelta = Math.round((_rounded - grand) * 100) / 100;
+      if (_rdDelta > 0) { mft += _rdDelta; matWithMft += _rdDelta; grand = _rounded; }
+    }
+    window._roundDelta[v.forcedType] = _rdDelta;
     // Note: manualAdder (st_manualAdder) intentionally excluded — material adders
     // are already included in matWithMft via matAdderAmt to avoid double-counting.
 
@@ -32801,7 +32825,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M461-1228';
+window.SAUCE_BUILD = 'M462-1228';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -67286,6 +67310,9 @@ window.openMaterialsModal = function(initialTab) {
     });
     _preTotal += (window._materialAdders || []).reduce(function(s2,a){ return s2 + (a.amount||0); }, 0);
     var _mftAmt = _preTotal * (_mftPct / 100);
+    // Same rounding the price strip folded into MFT, so the modal's Material
+    // total matches the Material figure on the strip instead of reading short.
+    _mftAmt += (window._roundDelta && window._roundDelta[activeKey]) || 0;
     // Last section that maps to the hardware end of the sheet, so it lands
     // under the roofing sealant rather than in the middle of the list.
     var _mftCat = (_mftAmt > 0 && cats['Hardware']) ? 'Hardware' : null;
