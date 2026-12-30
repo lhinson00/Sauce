@@ -17744,7 +17744,11 @@ window._wrapHipEnds = function(sc) {
 // black trim was invisible -- the hip was there in the geometry and could not be
 // seen. This lays a narrow strip along the hip, lifted clear of both planes and
 // shaded lighter so it reads whatever the roof colour is.
-window.HIP_CAP = window.HIP_CAP || { widthIn: 10, liftIn: 1.5, lighten: 48 };
+// A folded cap has two faces meeting on the ridge, angled away from each other,
+// so one catches more light than the other. These are that difference, not a
+// colour of their own: small enough that the cap still reads as the trim colour
+// it is made of. A large shift turns it into a grey stripe lying on the roof.
+window.HIP_CAP = window.HIP_CAP || { widthIn: 10, liftIn: 1.5, lighten: 14, darken: 10 };
         window.SKIRT_JC_DEEP = (window.SKIRT_JC_DEEP != null) ? window.SKIRT_JC_DEEP : 0.0141;
         window._addSkirtJC = function(plane, fixedC, lo, hi, yBot, outSign, trimName) {
             var _d = window.SKIRT_JC_DEEP;
@@ -22300,12 +22304,14 @@ window._gridHex = function(v) {
                     // a black roof with black trim cannot be seen at all -- the hip was
                     // built correctly and still looked like nothing was there. A real
                     // cap is a folded piece of trim standing proud of both planes, so
-                    // draw it: a strip down the hip, lifted clear and shaded lighter.
+                    // draw it: a strip down the hip, lifted clear, its two faces reading
+                    // as the crease they are rather than as a band of another colour.
                     (function(){
                         var HC = window.HIP_CAP || {};
                         var halfW = ((HC.widthIn != null ? HC.widthIn : 10) / 24) * Sc;
                         var lift  = ((HC.liftIn  != null ? HC.liftIn  : 1.5) / 12) * Sc;
-                        var lg    = (HC.lighten  != null ? HC.lighten  : 48);
+                        var lg    = (HC.lighten  != null ? HC.lighten  : 14);
+                        var dk    = (HC.darken   != null ? HC.darken   : 10);
                         var dx = oX - bX, dz = oZ - bZ;
                         var len = Math.sqrt(dx*dx + dz*dz) || 1;
                         var px = -dz / len, pz = dx / len;          // perpendicular, in plan
@@ -22314,7 +22320,10 @@ window._gridHex = function(v) {
                         var cg = Math.min(255, ((hx>>8)&0xff)  + lg);
                         var cb = Math.min(255, (hx&0xff)       + lg);
                         var mCap  = new THREE.MeshBasicMaterial({color:(cr<<16)|(cg<<8)|cb, side:THREE.DoubleSide});
-                        var mCapD = new THREE.MeshBasicMaterial({color:hx, side:THREE.DoubleSide});
+                        var dr = Math.max(0, ((hx>>16)&0xff) - dk);
+                        var dg = Math.max(0, ((hx>>8)&0xff)  - dk);
+                        var db = Math.max(0, (hx&0xff)       - dk);
+                        var mCapD = new THREE.MeshBasicMaterial({color:(dr<<16)|(dg<<8)|db, side:THREE.DoubleSide});
                         var y0 = attachH + lift, y1 = outerH + lift;
                         // two faces meeting on the ridge line, so it catches the eye
                         // from either side the way a folded cap does
@@ -32912,7 +32921,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M468-1229';
+window.SAUCE_BUILD = 'M470-1230';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -48347,9 +48356,6 @@ window.SauceMaterials.calcSidewallMetal = function(Q, WALLS, shedCfgs) {
     } else if (Q.truss === 'Steel') {
       // Steel: always Q.h + 1 regardless of overhangs or side sheds
       wallHeight = Q.h + 1 - wainFt(wallCfg);
-    } else if (Q.ventGap) {
-      // Wood vent gap: exact Q.h — no +1 adder, no lean-to adjustment
-      wallHeight = Q.h - wainFt(wallCfg);
     } else {
       // Wood normal: apply flush lean-to adjustment if present
       var flushShed = (shedCfgs||[]).find(function(sc) {
@@ -48364,6 +48370,14 @@ window.SauceMaterials.calcSidewallMetal = function(Q, WALLS, shedCfgs) {
       } else {
         wallHeight = _mbH;
       }
+    }
+
+    // A vent gap leaves the top of the sidewall open for air, so the metal stops
+    // short of the eave by the gap. Applied after the height is worked out, so it
+    // is the same reduction on wood and steel and keeps the stepped-wall offsets
+    // intact. A partial wall never reaches the eave, so it is left alone.
+    if (Q.ventGap && !(wallCfg && wallCfg.encl === 'partial')) {
+      wallHeight -= ((window.VENT_GAP_IN != null ? window.VENT_GAP_IN : 10) / 12);
     }
 
     if (wallHeight <= 0) return;
