@@ -2564,19 +2564,23 @@ body.customer-mode #stab_specs { display: block !important; }
           </div>
           <label class="tog"><input type="checkbox" id="st_gcFee" onchange="try{updateStripFromLocalCalc();}catch(e){}"><span class="tog-track"></span></label>
         </div>
-        <div class="toggle-row" id="rowZxlRoof">
-          <div class="toggle-info">
-            <div class="toggle-lbl">ZXL Screws — Roof</div>
-            <div class="toggle-sub">Upgrades roof screw SKU to ZXLPW</div>
+        <div style="margin-top:10px;display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div>
+            <div class="sub-label">Roof Screws</div>
+            <select id="st_screwRoof" class="sel" onchange="try{updateStripFromLocalCalc();}catch(e){}">
+              <option value="WB">Standard</option>
+              <option value="ZXL">ZXL</option>
+              <option value="B">B</option>
+            </select>
           </div>
-          <label class="tog"><input type="checkbox" id="st_zxlRoof" onchange="try{updateStripFromLocalCalc();}catch(e){}"><span class="tog-track"></span></label>
-        </div>
-        <div class="toggle-row" id="rowZxlWall">
-          <div class="toggle-info">
-            <div class="toggle-lbl">ZXL Screws — Walls</div>
-            <div class="toggle-sub">Upgrades wall &amp; trim screw SKU to ZXLPW</div>
+          <div>
+            <div class="sub-label">Wall &amp; Trim Screws</div>
+            <select id="st_screwWall" class="sel" onchange="try{updateStripFromLocalCalc();}catch(e){}">
+              <option value="WB">Standard</option>
+              <option value="ZXL">ZXL</option>
+              <option value="B">B</option>
+            </select>
           </div>
-          <label class="tog"><input type="checkbox" id="st_zxlWall" onchange="try{updateStripFromLocalCalc();}catch(e){}"><span class="tog-track"></span></label>
         </div>
         <div style="margin-top:10px;">
           <div class="sub-label">Cupola</div>
@@ -12205,8 +12209,8 @@ function serializeConfig() {
       esd:       !!(document.getElementById('st_esd')||{}).checked,
       craneFee:  !!(document.getElementById('st_craneFee')||{}).checked,
       cableBracing:!!(document.getElementById('st_cableBracing')||{}).checked,
-      zxlRoof:!!(document.getElementById('st_zxlRoof')||{}).checked,
-      zxlWall:!!(document.getElementById('st_zxlWall')||{}).checked,
+      screwRoof:(document.getElementById('st_screwRoof')||{}).value||'WB',
+      screwWall:(document.getElementById('st_screwWall')||{}).value||'WB',
       manualAdder:(document.getElementById('st_manualAdder')||{}).value||'0',
       manualNotes:(document.getElementById('st_manualNotes')||{}).value||'',
       materialKit:!!(document.getElementById('st_materialKit')||{}).checked,
@@ -12567,8 +12571,9 @@ function restoreConfig(cfg) {
       updateWsColorGroupVisibility(); // show wainscot swatch if stone wainscot on
       _sv('st_postProtectors',sf.postProtectors);
       _sv('st_cableBracing',sf.cableBracing);
-      _sv('st_zxlRoof',sf.zxlRoof);
-      _sv('st_zxlWall',sf.zxlWall);
+      // Quotes saved before the dropdowns carry zxlRoof/zxlWall booleans.
+      _sv('st_screwRoof', sf.screwRoof || (sf.zxlRoof ? 'ZXL' : 'WB'));
+      _sv('st_screwWall', sf.screwWall || (sf.zxlWall ? 'ZXL' : 'WB'));
       // Widow's Peak restore, handling two legacy shapes:
       //   pre-M14  -> widowsPeak:true meant the CYPRESS peak (only option there was)
       //   M14-M16  -> widowsPeak / widowsPeakStd were two independent flags
@@ -32984,7 +32989,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M479-1230';
+window.SAUCE_BUILD = 'M480-1231';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -52355,6 +52360,24 @@ window.SauceMaterials.calcInsulation = function(Q, WALLS, shedCfgs) {
 // Divide total by 250 (per box), round up.
 
 
+// Screw families. Each is stocked in its own set of colours: ZXL and B have no
+// black 'BK' (theirs is 'BL') and no patina, so those are remapped rather than
+// ordered as a SKU that does not exist. Adjustable.
+window.SCREW_TYPES = window.SCREW_TYPES || {
+  WB:  { label: 'Standard',  prefix: 'MRSWB1.5',  remap: {} },
+  ZXL: { label: 'ZXL',       prefix: 'MRSZXL1.5', remap: { BK: 'BL', PA: 'PW' } },
+  B:   { label: 'B',         prefix: 'MRSB21.5',  remap: { BK: 'BL', PA: 'PW' } }
+};
+window.SCREW_DEFAULT = window.SCREW_DEFAULT || 'WB';
+
+// Builds the full SKU for a family and a colour code.
+window.screwSku = function(typeKey, colorCode) {
+  var T = window.SCREW_TYPES[typeKey] || window.SCREW_TYPES[window.SCREW_DEFAULT];
+  var suf = getScrewSkuSuffix(colorCode);
+  if (T.remap && T.remap[suf]) suf = T.remap[suf];
+  return T.prefix + suf;
+};
+
 // Resolve MRSWB1.5 screw SKU suffix from wall/roof color code
 function getScrewSkuSuffix(colorCode) {
   // Maps _selectedColors code → MRSWB1.5 SKU suffix
@@ -52431,14 +52454,12 @@ window.SauceMaterials.calcScrewsMRSWB = function(Q, shedCfgs) {
 window.SauceMaterials.calcMetalScrews = function(Q, WALLS, shedCfgs, sf) {
   var metalType   = normalizeMetalType((document.getElementById('st_roofMetal')||{}).value || 'Tuff-Rib 29ga');
   var isPBR       = metalType === 'PBR';
-  var zxlRoof     = isPBR || !!(document.getElementById('st_zxlRoof') || {}).checked;
-  var zxlWall     = isPBR || !!(document.getElementById('st_zxlWall') || {}).checked;
-  var roofSuffix  = getScrewSkuSuffix(getSkuColorCode('roof'));
-  var wallSuffix  = getScrewSkuSuffix(getSkuColorCode('wall'));
-  var trimSuffix  = getScrewSkuSuffix(getSkuColorCode('trim'));
-  var roofSku     = zxlRoof ? 'MRSZXL1.5PW' : 'MRSWB1.5' + roofSuffix;
-  var wallSku     = zxlWall ? 'MRSZXL1.5PW' : 'MRSWB1.5' + wallSuffix;
-  var trimSku     = zxlWall ? 'MRSZXL1.5PW' : 'MRSWB1.5' + trimSuffix;
+  // PBR panels take ZXL whatever is picked, as before.
+  var roofType    = isPBR ? 'ZXL' : ((document.getElementById('st_screwRoof')||{}).value || window.SCREW_DEFAULT);
+  var wallType    = isPBR ? 'ZXL' : ((document.getElementById('st_screwWall')||{}).value || window.SCREW_DEFAULT);
+  var roofSku     = window.screwSku(roofType, getSkuColorCode('roof'));
+  var wallSku     = window.screwSku(wallType, getSkuColorCode('wall'));
+  var trimSku     = window.screwSku(wallType, getSkuColorCode('trim'));
 
   function parseLenFt(s) {
     if (!s) return 0;
@@ -62341,8 +62362,10 @@ function printBuildingChecklist() {
   if (sf.postWraps)        upgrades.push('Post Wraps');
   if (sf.pitch612)         upgrades.push('6/12 Pitch Adder');
   if (sf.cableBracing)     upgrades.push('Cable Bracing');
-  if (sf.zxlRoof)          upgrades.push('ZXL Screws — Roof');
-  if (sf.zxlWall)          upgrades.push('ZXL Screws — Walls');
+  var _srT = sf.screwRoof || (sf.zxlRoof ? 'ZXL' : 'WB');
+  var _swT = sf.screwWall || (sf.zxlWall ? 'ZXL' : 'WB');
+  if (_srT && _srT !== 'WB') upgrades.push(_srT + ' Screws \u2014 Roof');
+  if (_swT && _swT !== 'WB') upgrades.push(_swT + ' Screws \u2014 Walls');
   if (sf.standingSeam)     upgrades.push('Standing Seam');
   if (sf.barjoist)         upgrades.push('Bar Joists ('+sf.barjoistType+')');
   if (sf.esd)              upgrades.push('Stamped Drawings');
