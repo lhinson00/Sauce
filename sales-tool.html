@@ -5296,7 +5296,12 @@ function buildPitchChips(){
 function buildOHChips(){
   // Wood: none, 12" soffit  |  Steel: none, 18" eave-only, 18" eave+gables (extended
   // purlins past the gable ends — steel is NEVER finished with soffit)
-  var wopts=[{val:0,label:'None'},{val:12,label:'12" Soffit'}];
+  // Wood overhang choices. Edit WOOD_OH_OPTIONS to add or remove a size.
+  var wopts = window.WOOD_OH_OPTIONS || [
+    {val:0,  label:'None'},
+    {val:12, label:'12" Soffit'},
+    {val:18, label:'18" Soffit'}
+  ];
   var steelLabel = window._customerMode ? '18" Eave (No Soffit)' : '18" Eave';
   var steelLabelG = window._customerMode ? '18" Eave+Gable (No Soffit)' : '18" Eave+Gable';
   var sopts=[{val:0,label:'None'},{val:18,label:steelLabel},{val:'18G',label:steelLabelG}];
@@ -32989,7 +32994,7 @@ async function confirmSaveDesign(){
   }
 }
 
-window.SAUCE_BUILD = 'M481-1231';
+window.SAUCE_BUILD = 'M485-1231';
 // Printed on every load so the build running in the browser can be read off
 // directly, instead of guessing whether a file actually deployed.
 // The badge in the header used to carry a build number typed into the markup by
@@ -36724,7 +36729,7 @@ function buildSpecText() {
     row('Dimensions', (Q2.w||'?') + "' Wide x " + (Q2.l||'?') + "' Long x " + (Q2.h||'?') + "' Tall");
     row('Roof Pitch', (Q2.pitch||4) + '/12');
   }
-  row('Truss Type', isSteel ? ((Q.steelGableOH && Q.oh > 0) ? 'Steel Truss — 18" O/H Eaves + Gables, Extended Purlins (No Soffit)' : 'Steel Truss No Soffit') : (Q.oh > 0 ? 'Wood Truss w/ 12" Soffit' : 'Wood Truss No Soffit'));
+  row('Truss Type', isSteel ? ((Q.steelGableOH && Q.oh > 0) ? 'Steel Truss — 18" O/H Eaves + Gables, Extended Purlins (No Soffit)' : 'Steel Truss No Soffit') : (Q.oh > 0 ? ('Wood Truss w/ ' + Q.oh + '" Soffit') : 'Wood Truss No Soffit'));
   if (!isSteel) {
     var ts = val2('st_trussSpacing') || val2('sf_trussSpacing') || '5';
     row('Truss Spacing', ts + "' on center");
@@ -45006,7 +45011,7 @@ window.SauceMaterials.calcCypressGableExtension = function(Q, WALLS, shedCfgs) {
 
     // Ridge cap - same board len / qty as main building ridge cap
     var rcResolved = resolveRidgeCapSku(rcBoardLen, metalType);
-    var rcSku = rcResolved || ('RC6' + trimColor + rcBoardLen);
+    var rcSku = rcResolved || ('RC6' + window.ridgeCapColorCode() + rcBoardLen);
     var rcQty = Math.ceil(l / rcBoardLen) + 1;
     results.push({ category:'Cypress Gable Extension', description:label+' Ridge Cap', sku:rcSku, quantity:rcQty,
       detail:rcBoardLen+"' sticks  |  "+l+"' ridge  +1 = "+rcQty });
@@ -49888,19 +49893,32 @@ window.SauceMaterials.calcPC3Trim = function(Q, WALLS, shedCfgs) {
     return w ? (w.postSpacing || Q.postSpacing || 10) : (Q.postSpacing || 10);
   }
 
-  var groups = {}; // sku → qty
+  // Pooled as TOTAL linear feet per stick length and divided once, matching RET.
+  var groups = {};   // sku -> { lf: total linear feet, boardLen: stick length }
   function addRun(runLen, ps) {
+    if (!(runLen > 0)) return;
     var boardLen = eaveTrimBoardLen(ps);
     var skuLen   = String(boardLen);
     var _pc3c=getSkuColorCode('trim');
     var sku      = (is26g ? ('PC36'+_pc3c) : ('PC39'+_pc3c)) + skuLen;
-    var qty      = Math.ceil(runLen / boardLen);
-    groups[sku]  = (groups[sku] || 0) + qty;
+    if (!groups[sku]) groups[sku] = { lf: 0, boardLen: boardLen };
+    groups[sku].lf += runLen;
   }
 
-  // Main building eave runs — a side shed does NOT remove the main eave on its
-  // side (same logic as residential eave trim), so both eaves always count
+  // Main building eave runs. A side shed only removes the main eave on its side
+  // when it attaches FLUSH at the eave; a dropped shed leaves that eave live
+  // above its roof. Same rule as residential eave trim, which this must match
+  // stick for stick on any building with O/H.
+  function eaveShedOn(side) {
+    var maxDrop = (window.SHED_EAVE_TAKEOVER_MAX_DROP_FT != null)
+                ? window.SHED_EAVE_TAKEOVER_MAX_DROP_FT : 0;
+    return (shedCfgs||[]).some(function(sc){
+      if (!(sc.wall === side && sc.w && sc.l && sc.type !== 'gable')) return false;
+      return (parseFloat(sc.dropFt) || 0) <= maxDrop;
+    });
+  }
   ['left','right'].forEach(function(side) {
+    if (eaveShedOn(side)) return;
     addRun(Q.l + ohFt * 2, wallPS(side));
   });
 
@@ -49945,12 +49963,15 @@ window.SauceMaterials.calcPC3Trim = function(Q, WALLS, shedCfgs) {
   });
 
   return Object.keys(groups).sort().map(function(sku) {
+    var g = groups[sku];
+    var lf = Math.round(g.lf * 10) / 10;
     return {
       category:    'Trim',
       description: 'Eave Trim (PC3)',
       sku:         sku,
-      quantity:    groups[sku] + 1,
-      detail:      (is26g ? '26-Gauge' : 'Painted') + '  |  eave fascia cover  |  ' + Q.oh + '" O/H'
+      quantity:    Math.ceil(g.lf / g.boardLen) + 1,
+      detail:      (is26g ? '26-Gauge' : 'Painted') + '  |  eave fascia cover  |  ' + Q.oh + '" O/H' +
+                   "  |  " + lf + "' total eave  +1"
     };
   });
 };
@@ -49967,10 +49988,11 @@ window.SauceMaterials.calcPC3Trim = function(Q, WALLS, shedCfgs) {
 // SKU: RET9PW10 / RET9PW12 / RET9PW16, chosen by post spacing.
 
 window.SauceMaterials.calcRETTrim = function(Q, WALLS, shedCfgs) {
-  // Run length is the BARE eave length; the overhang is not added. A 40' eave is
-  // 4 sticks at 10', not 5. To restore the old behavior set this back to
-  //   (Q.truss === 'Wood' && Q.oh > 0) ? Q.oh / 12 : 0
-  var ohFt = 0;
+  // Run length INCLUDES the overhang, so RET matches PC3 stick for stick on any
+  // building with O/H: a 40' eave with 12" O/H is 42' of trim line = 5 sticks at
+  // 10', not 4. Set RET_INCLUDE_OVERHANG false to go back to the bare eave length.
+  var _retOH = (window.RET_INCLUDE_OVERHANG !== false);
+  var ohFt = (_retOH && Q.truss === 'Wood' && Q.oh > 0) ? Q.oh / 12 : 0;
   var isSteel = (Q.truss === 'Steel');
 
   function wallPS(wallId) {
@@ -49984,14 +50006,23 @@ window.SauceMaterials.calcRETTrim = function(Q, WALLS, shedCfgs) {
   }
 
   // Wood only: does an eave-attached lean-to take over this side's eave?
+  // Only when it attaches AT the eave. A shed dropped below the main eave
+  // leaves that eave live above the shed roof, so the main eave keeps its own
+  // run and the shed adds a third -- which is how PC3 has always counted.
+  // Raise SHED_EAVE_TAKEOVER_MAX_DROP_FT to let a dropped shed take over again.
   // Gable extensions do not displace the main eave.
   function eaveShedOn(side) {
+    var maxDrop = (window.SHED_EAVE_TAKEOVER_MAX_DROP_FT != null)
+                ? window.SHED_EAVE_TAKEOVER_MAX_DROP_FT : 0;
     return (shedCfgs||[]).some(function(sc){
-      return sc.wall === side && sc.w && sc.l && sc.type !== 'gable';
+      if (!(sc.wall === side && sc.w && sc.l && sc.type !== 'gable')) return false;
+      return (parseFloat(sc.dropFt) || 0) <= maxDrop;
     });
   }
 
-  var groups = {};
+  // Runs are pooled as TOTAL linear feet per stick length and divided once, not
+  // ceiled run by run -- two 62' eaves are 124' = 13 sticks at 10', not 7+7=14.
+  var groups = {};   // sku -> { lf: total linear feet, boardLen: stick length }
   function addRun(runLen, ps) {
     if (!(runLen > 0)) return;
     var boardLen = eaveTrimBoardLen(ps);
@@ -50001,7 +50032,8 @@ window.SauceMaterials.calcRETTrim = function(Q, WALLS, shedCfgs) {
     var _retEntry=(window._SKU_MAP&&window._SKU_MAP.trim['RET9']&&(window._SKU_MAP.trim['RET9'][_retLookup]||{})[boardLen]);
     var prefix=_retIsSteel?('RET9L'+_retColor):('RET9'+_retColor);
     var sku=_retEntry||(prefix+boardLen);
-    groups[sku]  = (groups[sku] || 0) + Math.ceil(runLen / boardLen);
+    if (!groups[sku]) groups[sku] = { lf: 0, boardLen: boardLen };
+    groups[sku].lf += runLen;
   }
 
   // Main building enclosed eave walls.
@@ -50081,12 +50113,15 @@ window.SauceMaterials.calcRETTrim = function(Q, WALLS, shedCfgs) {
   });
 
   return Object.keys(groups).sort().map(function(sku) {
+    var g = groups[sku];
+    var lf = Math.round(g.lf * 10) / 10;
     return {
       category:    'Trim',
       description: 'Residential Eave Trim',
       sku:         sku,
-      quantity:    groups[sku] + 1,
-      detail:      isSteel ? 'main eave walls + skirted shed eaves' : 'outside eaves only'
+      quantity:    Math.ceil(g.lf / g.boardLen) + 1,
+      detail:      (isSteel ? 'main eave walls + skirted shed eaves' : 'outside eaves only') +
+                   "  |  " + lf + "' total eave  |  " + g.boardLen + "' sticks  +1"
     };
   });
 };
@@ -51426,7 +51461,7 @@ window.SauceLabor.calcCypressAdder = function(Q, shedCfgs) {
 window.SauceMaterials.calcRidgeCap = function(Q, shedCfgs) {
   var ps      = Q.postSpacing || 10;
   var boardLen = eaveTrimBoardLen(ps);
-  var _rdMt=normalizeMetalType((document.getElementById('st_roofMetal')||{}).value||'Tuff-Rib 29ga');var _rdResolved=resolveRidgeCapSku(boardLen,_rdMt);var _rdPfx=(_rdMt==='26-Gauge')?'RC6':'RC9';var _rdC=getSkuColorCode('trim');var sku=_rdResolved||(_rdPfx+_rdC+boardLen);
+  var _rdMt=normalizeMetalType((document.getElementById('st_roofMetal')||{}).value||'Tuff-Rib 29ga');var _rdResolved=resolveRidgeCapSku(boardLen,_rdMt);var _rdPfx=(_rdMt==='26-Gauge')?'RC6':'RC9';var _rdC=window.ridgeCapColorCode();var sku=_rdResolved||(_rdPfx+_rdC+boardLen);
 
   // Single slope: RC trim used as HIGH EAVE CAP FLASHING (not a ridge)
   // PDF-verified: 40' building, 10' spacing → RC9BS10 ×4 @ 10'9"
@@ -52687,7 +52722,7 @@ window.SauceMaterials.calcStandingSeam = function(Q, shedCfgs) {
   // Ridge Cap
   var rcLen = eaveTrimBoardLen(ps);
   var rcQty = Math.ceil(Q.l / rcLen) + 1;
-  items.push({ category:'Trim', description:'SS Ridge Cap', sku:(function(){var _c=getSkuColorCode('trim');var _t=window._SKU_MAP&&window._SKU_MAP.trim['SSRC6'];return(_t&&(_t[_c]||{})[rcLen])||('SSRC6'+_c+rcLen);})(), quantity:rcQty, detail: Q.l + "' ridge  |  " + rcLen + "' pieces" });
+  items.push({ category:'Trim', description:'SS Ridge Cap', sku:(function(){var _c=window.ridgeCapColorCode();var _t=window._SKU_MAP&&window._SKU_MAP.trim['SSRC6'];return(_t&&(_t[_c]||{})[rcLen])||('SSRC6'+_c+rcLen);})(), quantity:rcQty, detail: Q.l + "' ridge  |  " + rcLen + "' pieces" });
 
   // Transition Flashing — when main pitch - shed pitch > 2
   var tfQty = 0;
@@ -54893,7 +54928,13 @@ window.SauceMaterials.calculate = function(forcedType) {
         var _jcc=getSkuColorCode('trim');var _jct=window._SKU_MAP&&window._SKU_MAP.trim['BBJC6'];
         item.sku=(_jct&&(_jct[_jcc]||{})[_jcLen])||('BBJC6'+_jcc+_jcLen); return;
       }
-      // All other standard 9xx trim → 6[trimColor] (RET, PC2, ridge cap, etc.)
+      // Ridge cap keeps its own colour role (window.RIDGE_CAP_COLOR_ROLE)
+      if (item.sku.match(/^RC9/)) {
+        var _rcLen=parseInt(item.sku.replace(/^RC9[A-Z]*/,''))||10;
+        var _rcc=window.ridgeCapColorCode();var _rct=window._SKU_MAP&&window._SKU_MAP.trim['RC6'];
+        item.sku=(_rct&&(_rct[_rcc]||{})[_rcLen])||('RC6'+_rcc+_rcLen); return;
+      }
+      // All other standard 9xx trim → 6[trimColor] (RET, PC2, etc.)
       if (!item.sku.startsWith('BB') && /9[A-Z]/.test(item.sku)) {
         var _bt=getSkuColorCode('trim');item.sku=item.sku.replace(/9[A-Z]*/,'6'+_bt);
       }
@@ -77637,11 +77678,17 @@ function normalizeMetalType(profileVal) {
   return 'Painted'; // Tuff-Rib 29ga → legacy 'Painted'
 }
 
+// Ridge cap colour follows the ROOF, not the trim. Set this to 'trim' (or any
+// other getSkuColorCode role) to change it without touching the code below.
+window.RIDGE_CAP_COLOR_ROLE = window.RIDGE_CAP_COLOR_ROLE || 'roof';
+window.ridgeCapColorCode = function() {
+  return getSkuColorCode(window.RIDGE_CAP_COLOR_ROLE || 'roof');
+};
 function resolveRidgeCapSku(length, metalType) {
   var M = window._SKU_MAP; if (!M) return null;
   var is26 = (metalType === '26-Gauge');
   var prefix = is26 ? 'RC6' : 'RC9';
-  var code = getSkuColorCode('trim');
+  var code = window.ridgeCapColorCode();
   var trimMap = ((M.trim[prefix] || {})[code]) || {};
   var sku = trimMap[length];
   if (!sku) {
